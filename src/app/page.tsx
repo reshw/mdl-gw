@@ -88,6 +88,11 @@ export default function LoginPage() {
         <button onClick={() => router.push("/signup")} className="w-full mt-4 text-sm text-zinc-400 hover:text-zinc-600">
           {USE_SMTP ? "계정 등록" : "가입 신청"}
         </button>
+        {!USE_SMTP && (
+          <button onClick={() => router.push("/forgot-password")} className="w-full mt-2 text-sm text-zinc-400 hover:text-zinc-600">
+            비밀번호를 잊으셨나요?
+          </button>
+        )}
         <p className="absolute bottom-3 right-4 text-xs text-zinc-300">v.{process.env.NEXT_PUBLIC_BUILD_TIME}</p>
       </div>
     </div>

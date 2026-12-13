@@ -84,6 +84,8 @@ export async function POST(req: NextRequest) {
       id,
       email,
       personalEmail: personalEmail ?? "",
+      // 사람 계정은 복구 메일 = 로그인 개인메일. 서비스 메일만 둘이 다르다(lib/password-reset.ts).
+      recoveryEmail: personalEmail ?? "",
       name,
       createdAt: new Date().toISOString(),
     });

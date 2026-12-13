@@ -37,6 +37,10 @@ export async function POST(req: NextRequest) {
   if (!personalEmail) {
     return NextResponse.json({ error: "계정 정보를 찾을 수 없습니다." }, { status: 400 });
   }
+  // 서비스 대표메일은 로그인 열쇠가 자기 메일주소라 바꾸면 안 된다. 복구 메일은 관리자 스크립트로 바꾼다.
+  if (memberDoc.data()?.kind === "service") {
+    return NextResponse.json({ error: "서비스 메일 계정은 여기서 이메일을 바꿀 수 없습니다. 관리자에게 문의하세요." }, { status: 400 });
+  }
 
   // 같은 이메일로 변경 시도 체크
   if (newEmail.toLowerCase() === personalEmail.toLowerCase()) {

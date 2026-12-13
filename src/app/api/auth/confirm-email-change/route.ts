@@ -44,8 +44,12 @@ export async function POST(req: NextRequest) {
   // Firebase Auth 이메일 업데이트
   await adminAuth.updateUser(uid, { email: newPersonalEmail });
 
-  // Firestore members 문서 personalEmail 업데이트
-  await adminDb.collection("members").doc(mailEmail).update({ personalEmail: newPersonalEmail });
+  // Firestore members 문서 personalEmail 업데이트. 사람 계정은 복구 메일도 같이 바꿔 둘을 같게 유지한다.
+  // (서비스 메일은 request-email-change 에서 이미 막혀 여기 오지 않는다.)
+  await adminDb.collection("members").doc(mailEmail).update({
+    personalEmail: newPersonalEmail,
+    recoveryEmail: newPersonalEmail,
+  });
 
   // OTP 문서 삭제
   await reqDoc.ref.delete();
