@@ -18,6 +18,7 @@ import { getPageSize, setPageSize, getUiFont, setUiFont, UI_FONT_OPTIONS, type U
 
 // 서명 탭에서만 쓰는 무거운 에디터라 다른 탭을 볼 때는 불러오지 않는다.
 const SpamBlockSettings = dynamic(() => import("@/components/SpamBlockSettings"), { ssr: false });
+const ConnectorSettings = dynamic(() => import("@/components/ConnectorSettings"), { ssr: false });
 const RichEditor = dynamic(() => import("@/components/RichEditor"), { ssr: false });
 
 const FONT_LABELS: Record<UiFont, string> = { lineseed: "라인시드", pretendard: "프리텐다드" };
@@ -26,7 +27,7 @@ const FONT_STACKS: Record<UiFont, string> = {
   pretendard: "'Pretendard', Arial, Helvetica, sans-serif",
 };
 
-type Tab = "signature" | "display" | "password" | "notifications" | "account" | "connection" | "rules" | "spam";
+type Tab = "signature" | "display" | "password" | "notifications" | "account" | "connection" | "rules" | "spam" | "connector";
 const USE_SMTP = process.env.NEXT_PUBLIC_MAIL_TRANSPORT === "smtp";
 
 export default function SettingsPage() {
@@ -356,6 +357,12 @@ export default function SettingsPage() {
         >
           스팸 차단
         </button>
+        <button
+          onClick={() => setTab("connector")}
+          className={`text-left text-sm px-3 py-2 rounded-lg ${tab === "connector" ? "bg-zinc-100 text-zinc-900 font-medium" : "text-zinc-600 hover:bg-zinc-50"}`}
+        >
+          Claude 커넥터
+        </button>
         {USE_SMTP && (
           <button
             onClick={() => setTab("connection")}
@@ -394,6 +401,7 @@ export default function SettingsPage() {
         )}
 
         {tab === "spam" && <SpamBlockSettings />}
+        {tab === "connector" && <ConnectorSettings />}
 
         {tab === "display" && (
           <>
