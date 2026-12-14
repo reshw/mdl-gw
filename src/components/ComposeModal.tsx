@@ -10,7 +10,7 @@ import { getSignature } from "@/lib/settings";
 import { getPersonalContacts, getGlobalContacts, getMdlMembers, type Contact } from "@/lib/contacts";
 
 // ── 첨부 업로드 ──────────────────────────────────────────────
-const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 서버 업로드 상한과 같다
+const MAX_FILE_BYTES = 5_000_000_000; // 서버 업로드 상한과 같다(R2·B2 단일 PUT 5GB)
 const LARGE_HINT_BYTES = 20 * 1024 * 1024; // 서버가 직접 첨부로 싣는 합계 상한과 같다
 const LEGACY_LIMIT_BYTES = 3 * 1024 * 1024; // 예전 base64 방식이 서버 본문 상한(4.5MB) 안에 드는 크기
 
@@ -231,7 +231,7 @@ export default function ComposeModal({ onClose, draft, init, mailEmail }: Props)
     if (to.length === 0 || !subject) { setError("받는 사람과 제목을 입력해주세요."); return; }
 
     const tooBig = files.find((f) => f.size > MAX_FILE_BYTES);
-    if (tooBig) { setError(`${tooBig.name}: 파일당 최대 2GB까지 보낼 수 있습니다.`); return; }
+    if (tooBig) { setError(`${tooBig.name}: 파일당 최대 5GB까지 보낼 수 있습니다.`); return; }
 
     setError("");
     setLoading(true);

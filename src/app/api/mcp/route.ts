@@ -3,7 +3,7 @@ import { adminAuth, adminDb } from "@/lib/firebase-admin";
 import { authenticateToken, consumeSendQuota, LIMIT_PER_MINUTE, LIMIT_RECIPIENTS_PER_DAY, type McpPrincipal } from "@/lib/mcp-tokens";
 import { bareAddress, sendMailCore, type SendAttachment } from "@/lib/send-mail";
 import { CORS_HEADERS, originOf } from "@/lib/oauth";
-import { BIGFILE_TTL_DAYS, createUpload, formatBytes, INLINE_LIMIT_BYTES, markInlineUploadsUsed, MAX_UPLOAD_BYTES, prepareAttachments, UploadError, type PreparedAttachments } from "@/lib/uploads";
+import { BIGFILE_TTL_DAYS, createUpload, formatBytes, INLINE_LIMIT_BYTES, markInlineUploadsUsed, MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL, prepareAttachments, UploadError, type PreparedAttachments } from "@/lib/uploads";
 
 // Mailer 원격 MCP 서버 (Streamable HTTP, 무상태 JSON 응답).
 // 주소: https://<게이트웨이>/mcp (/api/mcp 도 같음)
@@ -93,7 +93,7 @@ const TOOLS = [
       type: "object",
       properties: {
         filename: { type: "string", description: "받는 사람에게 보일 파일 이름" },
-        size: { type: "integer", description: `파일 크기(바이트). 최대 ${formatBytes(MAX_UPLOAD_BYTES)}` },
+        size: { type: "integer", description: `파일 크기(바이트). 최대 ${MAX_UPLOAD_LABEL}(${MAX_UPLOAD_BYTES}바이트)` },
         content_type: { type: "string", description: "MIME 타입. 예: application/pdf" },
       },
       required: ["filename", "size"],

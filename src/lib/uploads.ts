@@ -13,7 +13,9 @@ import type { LinkAttachment, SendAttachment } from "@/lib/send-mail";
 // 문서: uploads/{uploadId}, bigFiles/{linkId} — Admin SDK 전용.
 // 객체 키: uploads/{owner}/{uploadId}/{filename}
 
-export const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 파일당 2GB
+// 한 번의 PUT으로 올릴 수 있는 상한: R2·B2 모두 5GB(10진). 이보다 크면 분할 업로드가 필요하다.
+export const MAX_UPLOAD_BYTES = 5_000_000_000;
+export const MAX_UPLOAD_LABEL = "5GB";
 export const INLINE_LIMIT_BYTES = 20 * 1024 * 1024; // 메일에 직접 싣는 첨부 합계
 export const BIGFILE_TTL_DAYS = 7;
 const PUT_TTL_SEC = 60 * 60;
@@ -38,7 +40,7 @@ export async function createUpload(owner: string, filename: string, size: number
   const name = sanitizeFilename(filename);
   if (!name) throw new UploadError("filename이 필요합니다.");
   if (!Number.isFinite(size) || size <= 0) throw new UploadError("size(바이트)가 필요합니다.");
-  if (size > MAX_UPLOAD_BYTES) throw new UploadError(`파일당 최대 ${formatBytes(MAX_UPLOAD_BYTES)}까지 올릴 수 있습니다.`);
+  if (size > MAX_UPLOAD_BYTES) throw new UploadError(`파일당 최대 ${MAX_UPLOAD_LABEL}까지 올릴 수 있습니다.`);
   const ref = adminDb.collection("uploads").doc();
   const key = `uploads/${owner}/${ref.id}/${name}`;
   await ref.set({
@@ -68,7 +70,7 @@ async function loadUploads(owner: string, ids: string[]): Promise<UploadMeta[]> 
     if (u.deletedAt || Date.now() > u.expiresAt) throw new UploadError(`업로드가 만료됐습니다: ${u.filename} — 다시 올려주세요.`);
     const head = await s3Head(u.key);
     if (!head) throw new UploadError(`아직 파일이 올라오지 않았습니다: ${u.filename} — 업로드 URL로 PUT 했는지 확인하세요.`);
-    if (head.size > MAX_UPLOAD_BYTES) throw new UploadError(`${u.filename}: ${formatBytes(MAX_UPLOAD_BYTES)}를 넘습니다.`);
+    if (head.size > MAX_UPLOAD_BYTES) throw new UploadError(`${u.filename}: ${MAX_UPLOAD_LABEL}를 넘습니다.`);
     metas.push({ id, key: u.key, filename: u.filename, contentType: u.contentType || head.contentType, size: head.size });
   }
   return metas;
