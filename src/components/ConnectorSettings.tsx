@@ -1,15 +1,23 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, Copy, Trash2 } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Copy, Trash2 } from "lucide-react";
 import { getIdToken } from "firebase/auth";
 import { auth } from "@/lib/firebase";
 
-// 설정 > Claude 커넥터. Claude Code / Claude 대화창에서 이 계정으로 메일을 보내게 해 주는
-// 개인 액세스 토큰을 발급·폐기한다. 토큰 원문은 발급 직후 한 번만 보인다.
+// 설정 > Claude 커넥터.
+// 기본은 OAuth: Claude에 주소만 넣으면 이 서버 로그인·동의 화면을 거쳐 자동 연결된다.
+// 개인 토큰은 헤더를 직접 넣는 도구용 예비 수단(고급)이다. 토큰 원문은 발급 직후 한 번만 보인다.
 
 interface TokenInfo { id: string; name: string; prefix: string; createdAt: string; lastUsedAt: string | null }
-interface Overview { tokens: TokenInfo[]; url: string; email: string; limits: { max: number; perMinute: number; recipientsPerDay: number } }
+interface GrantInfo { id: string; clientName: string; createdAt: string; lastUsedAt: string | null }
+interface Overview {
+  tokens: TokenInfo[];
+  grants: GrantInfo[];
+  url: string;
+  email: string;
+  limits: { max: number; perMinute: number; recipientsPerDay: number };
+}
 
 async function api(method: string, path = "", body?: unknown) {
   if (!auth.currentUser) throw new Error("로그인이 필요합니다.");
@@ -25,18 +33,18 @@ async function api(method: string, path = "", body?: unknown) {
 }
 
 function fmt(iso: string | null) {
-  if (!iso) return "사용 기록 없음";
+  if (!iso) return "아직 사용 안 함";
   return new Date(iso).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
-function CopyBlock({ text, label }: { text: string; label: string }) {
+function CopyBlock({ text, label, dark = true }: { text: string; label: string; dark?: boolean }) {
   const [done, setDone] = useState(false);
   return (
     <div className="relative">
-      <pre className="text-xs bg-zinc-900 text-zinc-100 rounded-lg p-3 pr-10 overflow-x-auto whitespace-pre-wrap break-all">{text}</pre>
+      <pre className={`text-xs rounded-lg p-3 pr-10 overflow-x-auto whitespace-pre-wrap break-all ${dark ? "bg-zinc-900 text-zinc-100" : "bg-zinc-100 text-zinc-800"}`}>{text}</pre>
       <button
         onClick={() => { navigator.clipboard.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1500); }); }}
-        className="absolute top-2 right-2 text-zinc-400 hover:text-white"
+        className={`absolute top-2 right-2 ${dark ? "text-zinc-400 hover:text-white" : "text-zinc-400 hover:text-zinc-800"}`}
         title={`${label} 복사`}
       >
         {done ? <Check size={14} /> : <Copy size={14} />}
@@ -45,12 +53,16 @@ function CopyBlock({ text, label }: { text: string; label: string }) {
   );
 }
 
+const STEP = "flex gap-3 text-sm text-zinc-700";
+const NUM = "shrink-0 w-5 h-5 rounded-full bg-zinc-900 text-white text-[11px] flex items-center justify-center mt-0.5";
+
 export default function ConnectorSettings() {
   const [ov, setOv] = useState<Overview | null>(null);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
   const [fresh, setFresh] = useState<string | null>(null); // 방금 발급한 원문 토큰
+  const [advanced, setAdvanced] = useState(false);
 
   async function reload() {
     try { setOv(await api("GET")); } catch (e) { setMsg({ text: e instanceof Error ? e.message : String(e), ok: false }); }
@@ -67,89 +79,108 @@ export default function ConnectorSettings() {
     finally { setBusy(false); }
   }
 
-  async function handleRevoke(t: TokenInfo) {
-    if (!confirm(`"${t.name}" 토큰을 폐기할까요? 이 토큰을 쓰는 Claude 연결은 즉시 끊깁니다.`)) return;
+  async function handleRevoke(kind: "grant" | "token", id: string, label: string) {
+    if (!confirm(`"${label}" 연결을 끊을까요? 해당 Claude에서 즉시 메일을 보낼 수 없게 됩니다.`)) return;
     setBusy(true); setMsg(null);
-    try { await api("DELETE", `?id=${encodeURIComponent(t.id)}`); await reload(); }
+    try { await api("DELETE", `?kind=${kind}&id=${encodeURIComponent(id)}`); await reload(); }
     catch (e) { setMsg({ text: e instanceof Error ? e.message : String(e), ok: false }); }
     finally { setBusy(false); }
   }
 
   const url = ov?.url ?? "";
   const cmd = `claude mcp add --transport http mailer ${url} --header "Authorization: Bearer ${fresh ?? "<발급받은 토큰>"}"`;
+  const connections = [
+    ...(ov?.grants ?? []).map((g) => ({ kind: "grant" as const, id: g.id, label: g.clientName || "Claude", sub: `로그인으로 연결 · ${fmt(g.createdAt)}`, last: g.lastUsedAt })),
+    ...(ov?.tokens ?? []).map((t) => ({ kind: "token" as const, id: t.id, label: t.name, sub: `개인 토큰 ${t.prefix}…`, last: t.lastUsedAt })),
+  ];
 
   return (
     <>
       <h1 className="text-lg font-semibold text-zinc-900 mb-6">Claude 커넥터</h1>
 
       <section className="bg-white rounded-2xl border border-zinc-200 p-6 max-w-2xl mb-4">
-        <h2 className="text-sm font-medium text-zinc-900 mb-1">토큰 발급</h2>
+        <h2 className="text-sm font-medium text-zinc-900 mb-1">Claude에 연결하기</h2>
         <p className="text-xs text-zinc-400 mb-4">
-          Claude Code 같은 도구에서 <b className="text-zinc-600">{ov?.email ?? "내 주소"}</b> 이름으로 메일을 보내거나 임시보관함에 저장할 수 있게 해 주는 토큰입니다.
-          다른 주소로는 보낼 수 없고, 분당 {ov?.limits.perMinute ?? 10}통 · 하루 수신자 {ov?.limits.recipientsPerDay ?? 200}명까지로 제한됩니다.
+          연결하면 Claude 대화창에서 &ldquo;○○에게 메일 보내줘&rdquo;라고 말해 <b className="text-zinc-600">{ov?.email ?? "내 주소"}</b>로 메일을 보내거나
+          임시보관함에 저장할 수 있습니다. 받은편지함은 읽지 못하고, 분당 {ov?.limits.perMinute ?? 10}통 · 하루 수신자 {ov?.limits.recipientsPerDay ?? 200}명까지로 제한됩니다.
         </p>
-        <div className="flex gap-2">
-          <input
-            type="text"
-            value={name}
-            maxLength={60}
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && name.trim()) handleCreate(); }}
-            placeholder="토큰 이름 (예: 내 노트북 Claude Code)"
-            className="flex-1 text-sm px-3 py-2 rounded-lg border border-zinc-200 text-black placeholder-zinc-400 outline-none focus:border-zinc-400"
-          />
-          <button
-            onClick={handleCreate}
-            disabled={busy || !name.trim()}
-            className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
-          >
-            발급
-          </button>
-        </div>
-        {msg && <p className={`text-xs mt-3 ${msg.ok ? "text-zinc-500" : "text-red-500"}`}>{msg.text}</p>}
-
-        {fresh && (
-          <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3">
-            <p className="text-xs text-amber-800 mb-2 font-medium">지금 복사해 두세요. 이 창을 벗어나면 다시 볼 수 없습니다.</p>
-            <CopyBlock text={fresh} label="토큰" />
-            <button onClick={() => setFresh(null)} className="text-xs text-amber-700 underline mt-2">복사했어요, 닫기</button>
-          </div>
-        )}
+        <ol className="flex flex-col gap-3 mb-4">
+          <li className={STEP}><span className={NUM}>1</span><span>Claude(웹·데스크톱 앱) → <b className="font-medium">설정 → 커넥터 → 커스텀 커넥터 추가</b></span></li>
+          <li className={STEP}><span className={NUM}>2</span><span className="flex-1">이름은 <b className="font-medium">Mailer</b>, 주소에 아래 URL을 붙여 넣고 추가</span></li>
+        </ol>
+        <div className="mb-4 ml-8"><CopyBlock text={url || "불러오는 중..."} label="주소" dark={false} /></div>
+        <ol className="flex flex-col gap-3" start={3}>
+          <li className={STEP}><span className={NUM}>3</span><span><b className="font-medium">연결</b>을 누르면 이 메일 로그인 창이 뜹니다 → 로그인 → <b className="font-medium">허용</b></span></li>
+          <li className={STEP}><span className={NUM}>4</span><span>끝. 대화에서 바로 쓰면 됩니다. Claude Code는 <code className="text-xs bg-zinc-100 px-1 rounded">claude mcp add --transport http mailer {url || "<주소>"}</code> 후 <code className="text-xs bg-zinc-100 px-1 rounded">/mcp</code>에서 로그인</span></li>
+        </ol>
       </section>
 
       <section className="bg-white rounded-2xl border border-zinc-200 p-6 max-w-2xl mb-4">
         <h2 className="text-sm font-medium text-zinc-900 mb-4">
-          발급한 토큰 {ov && ov.tokens.length > 0 && <span className="text-zinc-400 font-normal">({ov.tokens.length}/{ov.limits.max})</span>}
+          연결된 앱 {connections.length > 0 && <span className="text-zinc-400 font-normal">({connections.length})</span>}
         </h2>
         {ov === null ? (
           <p className="text-xs text-zinc-400">불러오는 중...</p>
-        ) : ov.tokens.length === 0 ? (
-          <p className="text-xs text-zinc-400">발급한 토큰이 없습니다.</p>
+        ) : connections.length === 0 ? (
+          <p className="text-xs text-zinc-400">아직 연결된 앱이 없습니다.</p>
         ) : (
           <ul className="divide-y divide-zinc-100">
-            {ov.tokens.map((t) => (
-              <li key={t.id} className="flex items-center gap-3 py-2">
+            {connections.map((c) => (
+              <li key={c.kind + c.id} className="flex items-center gap-3 py-2">
                 <div className="flex-1 min-w-0">
-                  <div className="text-sm text-zinc-800 truncate">{t.name}</div>
-                  <div className="text-[11px] text-zinc-400">{t.prefix}… · 마지막 사용 {fmt(t.lastUsedAt)}</div>
+                  <div className="text-sm text-zinc-800 truncate">{c.label}</div>
+                  <div className="text-[11px] text-zinc-400">{c.sub} · 마지막 사용 {fmt(c.last)}</div>
                 </div>
-                <button onClick={() => handleRevoke(t)} disabled={busy} className="text-zinc-400 hover:text-red-500 disabled:opacity-50" title="폐기">
+                <button onClick={() => handleRevoke(c.kind, c.id, c.label)} disabled={busy} className="text-zinc-400 hover:text-red-500 disabled:opacity-50" title="연결 끊기">
                   <Trash2 size={14} />
                 </button>
               </li>
             ))}
           </ul>
         )}
+        {msg && <p className={`text-xs mt-3 ${msg.ok ? "text-zinc-500" : "text-red-500"}`}>{msg.text}</p>}
       </section>
 
       <section className="bg-zinc-50 rounded-2xl border border-zinc-200 p-6 max-w-2xl">
-        <h2 className="text-sm font-medium text-zinc-900 mb-1">Claude Code에 연결하기</h2>
-        <p className="text-xs text-zinc-500 mb-3">터미널에서 한 번만 실행하면 됩니다. 이후 모든 프로젝트 세션에서 쓸 수 있게 하려면 <code>--scope user</code>를 덧붙이세요.</p>
-        <CopyBlock text={cmd} label="명령" />
-        <p className="text-xs text-zinc-500 mt-3">
-          연결되면 대화창에서 &ldquo;○○에게 진행상황 메일 보내줘&rdquo;처럼 요청할 수 있습니다. 도구는 <code>send_mail</code>(즉시 발송) ·
-          <code> create_draft</code>(임시보관함에 저장) · <code>get_mail_status</code>(열람 확인) · <code>whoami</code>(연결 확인)입니다.
-        </p>
+        <button onClick={() => setAdvanced(!advanced)} className="w-full flex items-center justify-between text-left">
+          <span>
+            <span className="block text-sm font-medium text-zinc-900">고급: 개인 액세스 토큰</span>
+            <span className="block text-xs text-zinc-500 mt-0.5">로그인 창을 띄울 수 없는 도구(서버 스크립트 등)에서 헤더로 직접 인증할 때만 쓰세요.</span>
+          </span>
+          {advanced ? <ChevronUp size={16} className="text-zinc-400" /> : <ChevronDown size={16} className="text-zinc-400" />}
+        </button>
+
+        {advanced && (
+          <div className="mt-4">
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={name}
+                maxLength={60}
+                onChange={(e) => setName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && name.trim()) handleCreate(); }}
+                placeholder="토큰 이름 (예: 빌드 서버)"
+                className="flex-1 text-sm px-3 py-2 rounded-lg border border-zinc-200 bg-white text-black placeholder-zinc-400 outline-none focus:border-zinc-400"
+              />
+              <button
+                onClick={handleCreate}
+                disabled={busy || !name.trim()}
+                className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+              >
+                발급
+              </button>
+            </div>
+            {fresh && (
+              <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                <p className="text-xs text-amber-800 mb-2 font-medium">지금 복사해 두세요. 이 창을 벗어나면 다시 볼 수 없습니다.</p>
+                <CopyBlock text={fresh} label="토큰" />
+                <button onClick={() => setFresh(null)} className="text-xs text-amber-700 underline mt-2">복사했어요, 닫기</button>
+              </div>
+            )}
+            <p className="text-xs text-zinc-500 mt-4 mb-2">Claude Code에서 헤더로 연결:</p>
+            <CopyBlock text={cmd} label="명령" />
+          </div>
+        )}
       </section>
     </>
   );

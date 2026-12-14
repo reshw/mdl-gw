@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { adminAuth } from "@/lib/firebase-admin";
+import { listGrants, revokeGrant } from "@/lib/oauth";
 import { createToken, listTokens, revokeToken, MAX_ACTIVE_TOKENS, LIMIT_PER_MINUTE, LIMIT_RECIPIENTS_PER_DAY } from "@/lib/mcp-tokens";
 
-// 설정 화면에서 Claude 커넥터 토큰을 발급·조회·폐기한다. 로그인한 본인 것만 다룬다.
+// 설정 화면: OAuth로 연결된 앱과 개인 토큰을 조회·폐기하고, 개인 토큰을 발급한다. 로그인한 본인 것만 다룬다.
 
 async function currentEmail(req: NextRequest): Promise<string | null> {
   const token = req.headers.get("authorization")?.replace("Bearer ", "");
@@ -18,7 +19,7 @@ async function currentEmail(req: NextRequest): Promise<string | null> {
 function connectorUrl(req: NextRequest): string {
   const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host") ?? "";
   const proto = req.headers.get("x-forwarded-proto") ?? "https";
-  return `${proto}://${host}/api/mcp`;
+  return `${proto}://${host}/mcp`;
 }
 
 export async function GET(req: NextRequest) {
@@ -26,6 +27,7 @@ export async function GET(req: NextRequest) {
   if (!email) return NextResponse.json({ error: "인증 필요" }, { status: 401 });
   return NextResponse.json({
     tokens: await listTokens(email),
+    grants: await listGrants(email),
     url: connectorUrl(req),
     email,
     limits: { max: MAX_ACTIVE_TOKENS, perMinute: LIMIT_PER_MINUTE, recipientsPerDay: LIMIT_RECIPIENTS_PER_DAY },
@@ -51,7 +53,8 @@ export async function DELETE(req: NextRequest) {
   if (!email) return NextResponse.json({ error: "인증 필요" }, { status: 401 });
   const id = req.nextUrl.searchParams.get("id");
   if (!id) return NextResponse.json({ error: "id 필요" }, { status: 400 });
-  const ok = await revokeToken(email, id);
+  const kind = req.nextUrl.searchParams.get("kind");
+  const ok = kind === "grant" ? await revokeGrant(email, id) : await revokeToken(email, id);
   if (!ok) return NextResponse.json({ error: "토큰을 찾을 수 없습니다." }, { status: 404 });
   return NextResponse.json({ ok: true });
 }

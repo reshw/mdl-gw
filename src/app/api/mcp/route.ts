@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { adminAuth, adminDb } from "@/lib/firebase-admin";
 import { authenticateToken, consumeSendQuota, LIMIT_PER_MINUTE, LIMIT_RECIPIENTS_PER_DAY, type McpPrincipal } from "@/lib/mcp-tokens";
-import { bareAddress, sendMailCore, toList, type SendAttachment } from "@/lib/send-mail";
+import { bareAddress, sendMailCore, type SendAttachment } from "@/lib/send-mail";
+import { CORS_HEADERS, originOf } from "@/lib/oauth";
 
 // Mailer 원격 MCP 서버 (Streamable HTTP, 무상태 JSON 응답).
-// Claude Code:  claude mcp add --transport http mailer https://<게이트웨이>/api/mcp --header "Authorization: Bearer <토큰>"
+// 주소: https://<게이트웨이>/mcp (/api/mcp 도 같음)
+// 인증: OAuth 2.1(claude.ai·데스크톱·Claude Code 커넥터 표준) 또는 설정 화면의 개인 토큰.
 // 발신자는 토큰이 정한다 — 도구 입력에는 from이 없다.
 
 export const maxDuration = 60;
@@ -183,7 +185,7 @@ async function sendMail(p: McpPrincipal, args: Record<string, unknown>, baseUrl:
   const content = parseContent(args);
   const attachments = parseAttachments(args.attachments);
 
-  const quota = await consumeSendQuota(p.tokenId, rcpt.uniqueRecipients);
+  const quota = await consumeSendQuota(p, rcpt.uniqueRecipients);
   if (!quota.ok) throw new ToolError(quota.reason);
 
   const result = await sendMailCore(
@@ -346,9 +348,14 @@ async function handle(msg: RpcRequest, p: McpPrincipal, baseUrl: string) {
 export async function POST(req: NextRequest) {
   const principal = await authenticateToken(req.headers.get("authorization"));
   if (!principal) {
-    return NextResponse.json(rpcErr(null, -32001, "인증 실패: 유효한 Mailer 액세스 토큰이 필요합니다."), {
+    // MCP 인증 스펙: 401에 보호 리소스 메타데이터 위치를 실어 보내면 클라이언트가 OAuth를 자동으로 시작한다.
+    const origin = originOf(req);
+    return NextResponse.json(rpcErr(null, -32001, "인증 필요: Mailer 로그인으로 커넥터를 연결하세요."), {
       status: 401,
-      headers: { "WWW-Authenticate": 'Bearer realm="mailer"' },
+      headers: {
+        ...CORS_HEADERS,
+        "WWW-Authenticate": `Bearer realm="mailer", resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
+      },
     });
   }
 
@@ -359,9 +366,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(rpcErr(null, -32700, "JSON을 해석할 수 없습니다."), { status: 400 });
   }
 
-  const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host") ?? "";
-  const proto = req.headers.get("x-forwarded-proto") ?? "https";
-  const baseUrl = `${proto}://${host}`;
+  const baseUrl = originOf(req);
 
   const batch = Array.isArray(body);
   const msgs = (batch ? body : [body]) as RpcRequest[];
@@ -375,13 +380,17 @@ export async function POST(req: NextRequest) {
     if (r) out.push(r);
   }
 
-  if (out.length === 0) return new NextResponse(null, { status: 202 }); // 알림만 온 경우
-  return NextResponse.json(batch ? out : out[0]);
+  if (out.length === 0) return new NextResponse(null, { status: 202, headers: CORS_HEADERS }); // 알림만 온 경우
+  return NextResponse.json(batch ? out : out[0], { headers: CORS_HEADERS });
 }
 
 // 서버→클라이언트 스트림(SSE)은 쓰지 않는다. 스펙상 405로 알리면 클라이언트는 POST만 쓴다.
 export async function GET() {
   return new NextResponse(null, { status: 405, headers: { Allow: "POST" } });
+}
+
+export async function OPTIONS() {
+  return new NextResponse(null, { status: 204, headers: CORS_HEADERS });
 }
 
 export async function DELETE() {

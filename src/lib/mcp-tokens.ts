@@ -1,5 +1,6 @@
 import { adminDb } from "@/lib/firebase-admin";
 import { sha256 } from "@/lib/hash";
+import { ACCESS_PREFIX } from "@/lib/oauth";
 
 // Claude 커넥터(MCP)용 개인 액세스 토큰.
 // - 원문은 발급 응답에서 단 한 번만 보여 주고, 서버에는 SHA-256 해시만 저장한다.
@@ -23,6 +24,8 @@ export interface McpTokenInfo {
 }
 
 export interface McpPrincipal {
+  /** 개인 토큰(mcpTokens) 또는 OAuth 연결(oauthGrants) */
+  collection: "mcpTokens" | "oauthGrants";
   tokenId: string;
   email: string;
   tokenName: string;
@@ -82,10 +85,12 @@ export async function revokeToken(email: string, id: string): Promise<boolean> {
   return true;
 }
 
-/** Authorization 헤더의 Bearer 토큰을 검증한다. 유효하지 않으면 null. */
+/** Authorization 헤더의 Bearer 토큰을 검증한다(OAuth 액세스 토큰 또는 개인 토큰). 유효하지 않으면 null. */
 export async function authenticateToken(authHeader: string | null): Promise<McpPrincipal | null> {
   const token = authHeader?.match(/^Bearer\s+(\S+)$/i)?.[1];
-  if (!token || !token.startsWith(TOKEN_PREFIX) || token.length > 128) return null;
+  if (!token || token.length > 128) return null;
+  if (token.startsWith(ACCESS_PREFIX)) return authenticateOAuth(token);
+  if (!token.startsWith(TOKEN_PREFIX)) return null;
   const hash = await sha256(token);
   const snap = await adminDb.collection(COLLECTION).where("tokenHash", "==", hash).limit(1).get();
   if (snap.empty) return null;
@@ -98,14 +103,27 @@ export async function authenticateToken(authHeader: string | null): Promise<McpP
   if (Date.now() - last > 5 * 60_000) {
     doc.ref.update({ lastUsedAt: new Date().toISOString() }).catch(() => {});
   }
-  return { tokenId: doc.id, email: v.email, tokenName: v.name ?? "" };
+  return { collection: "mcpTokens", tokenId: doc.id, email: v.email, tokenName: v.name ?? "" };
+}
+
+async function authenticateOAuth(token: string): Promise<McpPrincipal | null> {
+  const snap = await adminDb.collection("oauthGrants").where("accessHash", "==", await sha256(token)).limit(1).get();
+  if (snap.empty) return null;
+  const doc = snap.docs[0];
+  const g = doc.data();
+  if (g.revokedAt || !g.email || Date.now() > (g.accessExpiresAt ?? 0)) return null;
+  const last = g.lastUsedAt ? Date.parse(g.lastUsedAt) : 0;
+  if (Date.now() - last > 5 * 60_000) {
+    doc.ref.update({ lastUsedAt: new Date().toISOString() }).catch(() => {});
+  }
+  return { collection: "oauthGrants", tokenId: doc.id, email: g.email, tokenName: g.clientName ?? "" };
 }
 
 export type RateResult = { ok: true } | { ok: false; reason: string };
 
 /** 발송 1건(수신자 n명)을 상한에 반영한다. 넘으면 반영하지 않고 거절. */
-export async function consumeSendQuota(tokenId: string, recipients: number): Promise<RateResult> {
-  const ref = adminDb.collection(COLLECTION).doc(tokenId);
+export async function consumeSendQuota(p: McpPrincipal, recipients: number): Promise<RateResult> {
+  const ref = adminDb.collection(p.collection).doc(p.tokenId);
   const now = new Date();
   const minuteKey = now.toISOString().slice(0, 16); // YYYY-MM-DDTHH:MM (UTC)
   const dayKey = now.toISOString().slice(0, 10);
