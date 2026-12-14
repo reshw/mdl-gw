@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>Mailer Claude 커넥터 사용 안내</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm 18mm 16mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Malgun Gothic", "맑은 고딕", sans-serif; color: #18181b; font-size: 10.5pt; line-height: 1.6; margin: 0; }
+  .cover { border-bottom: 2px solid #18181b; padding-bottom: 14px; margin-bottom: 22px; }
+  .eyebrow { font-size: 9pt; color: #71717a; letter-spacing: .08em; }
+  h1 { font-size: 22pt; margin: 4px 0 6px; letter-spacing: -.02em; }
+  .lead { color: #52525b; margin: 0; }
+  h2 { font-size: 13pt; margin: 26px 0 10px; padding-left: 10px; border-left: 4px solid #18181b; page-break-after: avoid; }
+  h3 { font-size: 11pt; margin: 16px 0 6px; }
+  table { width: 100%; border-collapse: collapse; margin: 6px 0 4px; page-break-inside: avoid; }
+  th, td { border: 1px solid #e4e4e7; padding: 7px 10px; text-align: left; vertical-align: top; }
+  th { background: #f4f4f5; font-weight: 600; font-size: 9.5pt; color: #3f3f46; }
+  code, .url { font-family: Consolas, "D2Coding", monospace; font-size: 9.5pt; background: #f4f4f5; padding: 1px 5px; border-radius: 4px; }
+  .url { font-weight: 600; }
+  pre { font-family: Consolas, monospace; font-size: 9.5pt; background: #18181b; color: #f4f4f5; padding: 10px 12px; border-radius: 8px; white-space: pre-wrap; word-break: break-all; margin: 6px 0; }
+  ol.steps { list-style: none; padding: 0; margin: 8px 0; counter-reset: s; }
+  ol.steps li { counter-increment: s; position: relative; padding: 5px 0 5px 34px; }
+  ol.steps li::before { content: counter(s); position: absolute; left: 0; top: 5px; width: 22px; height: 22px; border-radius: 50%; background: #18181b; color: #fff; font-size: 9pt; font-weight: 700; text-align: center; line-height: 22px; }
+  .box { background: #f4f4f5; border-radius: 8px; padding: 10px 14px; margin: 10px 0; page-break-inside: avoid; }
+  .box.warn { background: #fffbeb; border: 1px solid #fde68a; }
+  .say { border-left: 3px solid #a1a1aa; padding: 4px 0 4px 12px; margin: 8px 0; }
+  .say b { display: block; }
+  .say span { color: #52525b; font-size: 9.5pt; }
+  .two td:first-child { width: 50%; }
+  .ok { color: #15803d; font-weight: 700; } .no { color: #b91c1c; font-weight: 700; }
+  .appendix { page-break-before: always; }
+  .appendix, .appendix td, .appendix li { font-size: 9.5pt; color: #3f3f46; }
+  .foot { margin-top: 28px; font-size: 8.5pt; color: #a1a1aa; text-align: right; }
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <div class="eyebrow">MAILER · 사용 안내서</div>
+  <h1>Claude 커넥터로 메일 보내기</h1>
+  <p class="lead">Claude 대화창에서 &ldquo;○○에게 메일 보내줘&rdquo;라고 말하면 <b>내 회사 메일 주소로</b> 메일이 나갑니다.<br>처음에 한 번만 연결하면 됩니다. 비밀번호나 토큰을 Claude에 알려 줄 필요는 없습니다.</p>
+</div>
+
+<h2>1. 커넥터 주소</h2>
+<table>
+  <tr><th style="width:30%">회사</th><th>커넥터 주소</th></tr>
+  <tr><td>scnd</td><td><span class="url">https://gw.scnd.kr/mcp</span></td></tr>
+  <tr><td>mdl</td><td><span class="url">https://gw.mdl.kr/mcp</span></td></tr>
+  <tr><td>ourim</td><td><span class="url">https://gw.ourim.kr/mcp</span></td></tr>
+</table>
+<p>Mailer → 설정 → <b>Claude 커넥터</b> 화면에도 내 회사 주소와 복사 버튼이 있습니다.</p>
+
+<h2>2. 연결하기 — Claude 웹 · 데스크톱 앱 · 모바일</h2>
+<ol class="steps">
+  <li>Claude → <b>설정 → 커넥터</b> → <b>커스텀 커넥터 추가</b></li>
+  <li>이름은 <code>Mailer</code>, URL에는 위의 내 회사 주소를 넣고 <b>추가</b></li>
+  <li>목록에 생긴 Mailer에서 <b>연결</b>을 누릅니다</li>
+  <li>메일 로그인 창이 뜨면 평소처럼 아이디·비밀번호로 로그인합니다</li>
+  <li>&ldquo;Claude가 내 메일 계정을 사용하려고 합니다&rdquo; 화면에서 <b>허용</b></li>
+  <li>Claude로 돌아오면 연결 완료입니다</li>
+</ol>
+<div class="box">한 번 연결하면 같은 Claude 계정의 웹 · 데스크톱 · 모바일에서 모두 쓸 수 있습니다.</div>
+
+<h2>3. 연결하기 — Claude Code (터미널)</h2>
+<p>터미널에서 한 번 실행합니다. <code>--scope user</code>를 붙이면 모든 프로젝트에서 쓸 수 있습니다.</p>
+<pre>claude mcp add --transport http mailer https://gw.scnd.kr/mcp --scope user</pre>
+<p>그다음 Claude Code 안에서 <code>/mcp</code> 입력 → <code>mailer</code> 선택 → <b>Authenticate</b>를 고르면 브라우저에 같은 로그인 · 허용 화면이 뜹니다.</p>
+
+<h2>4. 이렇게 말하면 됩니다</h2>
+<div class="say"><b>&ldquo;tigerss007@scnd.kr 에게 오늘 진행상황 메일 보내줘&rdquo;</b><span>Claude가 받는 사람 · 제목 · 본문을 먼저 보여 주고 확인을 받은 뒤 보냅니다.</span></div>
+<div class="say"><b>&ldquo;메일 초안만 만들어서 임시보관함에 넣어줘&rdquo;</b><span>보내지 않고 저장만 합니다. Mailer 앱 임시보관함에서 고쳐서 직접 보내면 됩니다.</span></div>
+<div class="say"><b>&ldquo;아까 보낸 메일 읽었는지 확인해줘&rdquo;</b><span>받는 사람별로 열람 여부를 알려 줍니다.</span></div>
+
+<h2>5. 할 수 있는 것 · 없는 것</h2>
+<table class="two">
+  <tr><th><span class="ok">●</span> 할 수 있음</th><th><span class="no">●</span> 할 수 없음</th></tr>
+  <tr><td>내 주소로 메일 발송 (받는사람 · 참조 · 숨은참조)</td><td>다른 사람 주소로 보내기</td></tr>
+  <tr><td>파일 첨부 (최대 5개, 합계 3MB)</td><td>받은편지함 읽기 · 검색</td></tr>
+  <tr><td>임시보관함에 저장</td><td>메일 삭제 · 이동</td></tr>
+  <tr><td>보낸 메일 열람 여부 확인</td><td>3MB를 넘는 첨부 (대용량 첨부는 준비 중)</td></tr>
+</table>
+<ul>
+  <li>같은 회사 주소로 보내면 받는 사람 받은편지함에 바로 들어가고 앱 푸시가 갑니다.</li>
+  <li>Claude로 보낸 메일도 내 <b>보낸편지함</b>에 남습니다.</li>
+  <li>발송 상한은 <b>분당 10통, 하루 수신자 200명</b>입니다.</li>
+</ul>
+
+<h2>6. 연결 끊기</h2>
+<p>Mailer → 설정 → <b>Claude 커넥터 → 연결된 앱</b>에서 휴지통 아이콘을 누르면 즉시 끊깁니다.</p>
+<div class="box warn">노트북을 잃어버렸거나 더 이상 쓰지 않을 때는 꼭 연결을 끊으세요. 다시 쓰려면 Claude에서 <b>연결</b>을 다시 누르면 됩니다.</div>
+
+<h2>7. 문제가 생기면</h2>
+<table>
+  <tr><th style="width:42%">증상</th><th>해결</th></tr>
+  <tr><td>한동안 잘 되다가 &ldquo;인증 필요&rdquo;</td><td>연결이 끊긴 상태입니다(설정에서 끊었거나 90일 동안 쓰지 않음). Claude에서 다시 <b>연결</b></td></tr>
+  <tr><td>로그인 화면에 &ldquo;연결할 수 없습니다&rdquo;</td><td>Claude에서 커넥터를 삭제하고 처음부터 다시 추가</td></tr>
+  <tr><td>&ldquo;분당 발송 상한&rdquo; 오류</td><td>1분 뒤 다시 요청</td></tr>
+  <tr><td>SMTP 방식 회사 계정</td><td>임시보관함 저장이 되지 않고, 보낸편지함 기록이 남지 않습니다</td></tr>
+</table>
+
+<div class="appendix">
+  <h2>부록. 관리자용 메모</h2>
+  <table>
+    <tr><th style="width:28%">항목</th><th>내용</th></tr>
+    <tr><td>인증 방식</td><td>MCP 표준 OAuth 2.1입니다. PKCE(S256), 동적 클라이언트 등록, 리프레시 토큰 회전을 씁니다. 사용자 인증은 기존 Firebase 로그인을 그대로 씁니다.</td></tr>
+    <tr><td>토큰</td><td>액세스 토큰 1시간, 리프레시 토큰 90일(갱신할 때마다 연장)입니다. 서버에는 SHA-256 해시만 저장합니다.</td></tr>
+    <tr><td>Firestore 컬렉션</td><td><code>oauthClients</code> · <code>oauthCodes</code> · <code>oauthGrants</code> · <code>mcpTokens</code>(개인 토큰). 모두 Admin SDK 전용이고 보안 규칙에 열지 않습니다.</td></tr>
+    <tr><td>발송 기록 표식</td><td><code>source: "claude-mcp"</code></td></tr>
+    <tr><td>발송 상한 조정</td><td>환경변수 <code>MCP_SEND_PER_MINUTE</code>, <code>MCP_SEND_RECIPIENTS_PER_DAY</code></td></tr>
+    <tr><td>엔드포인트</td><td><code>/mcp</code>(= <code>/api/mcp</code>), <code>/.well-known/oauth-protected-resource</code>, <code>/.well-known/oauth-authorization-server</code>, <code>/oauth/authorize</code>, <code>/api/oauth/token</code> · <code>register</code> · <code>revoke</code></td></tr>
+    <tr><td>개인 액세스 토큰</td><td>로그인 창을 띄울 수 없는 도구용 예비 수단입니다. 설정 화면의 &ldquo;고급&rdquo;에서 발급하고 <code>Authorization: Bearer</code> 헤더로 씁니다.</td></tr>
+  </table>
+</div>
+
+<div class="foot">Mailer · Claude 커넥터 사용 안내 · 2026-12-14</div>
+</body>
+</html>
