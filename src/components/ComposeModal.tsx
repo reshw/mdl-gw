@@ -9,6 +9,63 @@ import { saveSentMail, saveDraft, deleteDraft, type Draft } from "@/lib/mail";
 import { getSignature } from "@/lib/settings";
 import { getPersonalContacts, getGlobalContacts, getMdlMembers, type Contact } from "@/lib/contacts";
 
+// ── 첨부 업로드 ──────────────────────────────────────────────
+const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 서버 업로드 상한과 같다
+const LARGE_HINT_BYTES = 20 * 1024 * 1024; // 서버가 직접 첨부로 싣는 합계 상한과 같다
+const LEGACY_LIMIT_BYTES = 3 * 1024 * 1024; // 예전 base64 방식이 서버 본문 상한(4.5MB) 안에 드는 크기
+
+class DirectUploadBlocked extends Error {}
+
+function formatSize(n: number): string {
+  if (n >= 1024 * 1024 * 1024) return `${(n / 1024 / 1024 / 1024).toFixed(1)}GB`;
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)}MB`;
+  return `${Math.max(1, Math.round(n / 1024))}KB`;
+}
+
+async function toBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(binary);
+}
+
+function putWithProgress(url: string, file: File, onProgress: (loaded: number) => void): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url);
+    xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+    xhr.upload.onprogress = (e) => onProgress(e.loaded);
+    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`업로드 실패 (${xhr.status}): ${file.name}`)));
+    // 상태 0은 브라우저가 요청 자체를 막은 경우(CORS 등)다.
+    xhr.onerror = () => reject(new DirectUploadBlocked(`업로드가 차단됐습니다: ${file.name}`));
+    xhr.send(file);
+  });
+}
+
+/** 파일들을 스토리지에 직접 올리고 업로드 ID 목록을 돌려준다. */
+async function uploadAll(idToken: string, files: File[], setPct: (p: number) => void): Promise<string[]> {
+  const total = files.reduce((sum, f) => sum + f.size, 0) || 1;
+  const done: number[] = files.map(() => 0);
+  const report = () => setPct(Math.min(99, Math.floor((done.reduce((a, b) => a + b, 0) / total) * 100)));
+  setPct(0);
+  const ids: string[] = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const res = await fetch("/api/uploads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
+      body: JSON.stringify({ filename: f.name, size: f.size, contentType: f.type }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.error ?? `업로드 준비 실패 (${res.status})`);
+    await putWithProgress(d.putUrl, f, (loaded) => { done[i] = loaded; report(); });
+    done[i] = f.size;
+    report();
+    ids.push(d.uploadId);
+  }
+  return ids;
+}
+
 interface ComposeInit {
   to?: string[];
   cc?: string[];
@@ -46,6 +103,7 @@ export default function ComposeModal({ onClose, draft, init, mailEmail }: Props)
   const [fetchingAttachments, setFetchingAttachments] = useState(false);
   const [missingAttachmentNames, setMissingAttachmentNames] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [savedAt, setSavedAt] = useState<Date | null>(null);
   const [saving, setSaving] = useState(false);
@@ -172,29 +230,29 @@ export default function ComposeModal({ onClose, draft, init, mailEmail }: Props)
   async function handleSend() {
     if (to.length === 0 || !subject) { setError("받는 사람과 제목을 입력해주세요."); return; }
 
-    const totalSize = files.reduce((sum, f) => sum + f.size, 0);
-    if (totalSize > 10 * 1024 * 1024) {
-      setError("첨부파일 합계가 10MB를 초과합니다. 파일을 줄여주세요.");
-      return;
-    }
+    const tooBig = files.find((f) => f.size > MAX_FILE_BYTES);
+    if (tooBig) { setError(`${tooBig.name}: 파일당 최대 2GB까지 보낼 수 있습니다.`); return; }
 
     setError("");
     setLoading(true);
     try {
       const token = await getIdToken(auth.currentUser!);
 
-      const attachments = await Promise.all(
-        files.map(async (file) => {
-          const buffer = await file.arrayBuffer();
-          const bytes = new Uint8Array(buffer);
-          let binary = "";
-          const chunkSize = 8192;
-          for (let i = 0; i < bytes.length; i += chunkSize) {
-            binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-          }
-          return { filename: file.name, content: btoa(binary) };
-        })
-      );
+      // 첨부는 스토리지에 직접 올리고 ID만 보낸다(서버 요청 본문 상한 회피).
+      // 직접 업로드가 막힌 환경(스토리지 CORS 미설정 등)이면 작은 첨부에 한해 예전 방식으로 보낸다.
+      let attachmentIds: string[] = [];
+      let attachments: { filename: string; content: string }[] = [];
+      if (files.length) {
+        try {
+          attachmentIds = await uploadAll(token, files, setUploadPct);
+        } catch (e) {
+          const total = files.reduce((sum, f) => sum + f.size, 0);
+          if (!(e instanceof DirectUploadBlocked) || total > LEGACY_LIMIT_BYTES) throw e;
+          attachments = await Promise.all(files.map(async (file) => ({ filename: file.name, content: await toBase64(file) })));
+        } finally {
+          setUploadPct(null);
+        }
+      }
 
       const res = await fetch("/api/send", {
         method: "POST",
@@ -206,7 +264,8 @@ export default function ComposeModal({ onClose, draft, init, mailEmail }: Props)
           subject,
           text: "",
           html,
-          attachments,
+          ...(attachments.length ? { attachments } : {}),
+          ...(attachmentIds.length ? { attachmentIds } : {}),
         }),
       });
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -302,11 +361,15 @@ export default function ComposeModal({ onClose, draft, init, mailEmail }: Props)
                 <span className="text-xs text-zinc-400 px-2 py-0.5">첨부파일 가져오는 중...</span>
               )}
               {files.map((f, i) => (
-                <span key={i} className="flex items-center gap-1 text-xs text-zinc-900 bg-zinc-100 rounded px-2 py-0.5">
+                <span key={i} className="flex items-center gap-1 text-xs text-zinc-900 bg-zinc-100 rounded px-2 py-0.5" title={formatSize(f.size)}>
                   {f.name}
+                  {f.size > LARGE_HINT_BYTES && <span className="text-[10px] text-amber-700 bg-amber-100 rounded px-1">대용량</span>}
                   <button onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))} className="text-zinc-400 hover:text-zinc-600">✕</button>
                 </span>
               ))}
+              {files.reduce((sum, f) => sum + f.size, 0) > LARGE_HINT_BYTES && (
+                <span className="w-full text-[11px] text-zinc-400 mt-0.5">첨부 합계가 20MB를 넘으면 큰 파일부터 다운로드 링크로 보냅니다(7일 뒤 자동 삭제).</span>
+              )}
               {missingAttachmentNames.map((name, i) => (
                 <span key={i} className="flex items-center gap-1 text-xs text-zinc-400 bg-zinc-50 border border-zinc-200 rounded px-2 py-0.5" title="원본 첨부파일을 찾을 수 없어 직접 첨부해주세요">
                   {name} (재첨부 필요)
@@ -339,7 +402,7 @@ export default function ComposeModal({ onClose, draft, init, mailEmail }: Props)
               disabled={loading}
               className="rounded-lg bg-zinc-900 px-5 py-2 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
             >
-              {loading ? "발송 중..." : "보내기"}
+              {uploadPct !== null ? `업로드 ${uploadPct}%` : loading ? "발송 중..." : "보내기"}
             </button>
           </div>
         </div>

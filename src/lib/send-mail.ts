@@ -23,6 +23,54 @@ export interface SendInput {
   text?: string;
   html?: string;
   attachments?: SendAttachment[];
+  /** 대용량 첨부 — 파일 대신 다운로드 링크로 보낸다 */
+  links?: LinkAttachment[];
+}
+
+export interface LinkAttachment {
+  id: string;
+  name: string;
+  size: number;
+  contentType: string;
+  /** 공개 다운로드 페이지 주소 */
+  url: string;
+  /** 만료 시각(ms) */
+  expiresAt: number;
+}
+
+function fmtSize(n: number): string {
+  if (n >= 1024 * 1024 * 1024) return `${(n / 1024 / 1024 / 1024).toFixed(1)}GB`;
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)}MB`;
+  return `${Math.max(1, Math.round(n / 1024))}KB`;
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/** 본문 끝에 붙이는 "대용량 첨부" 안내 블록(외부 수신자용 — 메일 클라이언트마다 첨부 표시가 다르므로 본문에 넣는다). */
+export function linkBlockHtml(links: LinkAttachment[]): string {
+  if (!links.length) return "";
+  const until = new Date(Math.min(...links.map((l) => l.expiresAt))).toLocaleDateString("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric" });
+  const rows = links
+    .map(
+      (l) =>
+        `<tr><td style="padding:8px 0;border-top:1px solid #eee;"><a href="${l.url}" style="color:#18181b;font-weight:600;text-decoration:none;">${escapeHtml(l.name)}</a>` +
+        `<span style="color:#71717a;font-size:12px;"> &nbsp;${fmtSize(l.size)}</span></td>` +
+        `<td style="padding:8px 0;border-top:1px solid #eee;text-align:right;"><a href="${l.url}" style="font-size:12px;color:#2563eb;">다운로드</a></td></tr>`
+    )
+    .join("");
+  return (
+    `<div style="margin-top:24px;padding:14px 16px;border:1px solid #e4e4e7;border-radius:10px;font-family:sans-serif;font-size:14px;max-width:560px;">` +
+    `<div style="font-weight:700;margin-bottom:4px;">대용량 첨부 ${links.length}개</div>` +
+    `<div style="color:#71717a;font-size:12px;margin-bottom:6px;">${until}까지 내려받을 수 있습니다(${7}일 보관 후 자동 삭제).</div>` +
+    `<table style="width:100%;border-collapse:collapse;">${rows}</table></div>`
+  );
+}
+
+export function linkBlockText(links: LinkAttachment[]): string {
+  if (!links.length) return "";
+  return "\n\n[대용량 첨부 — 7일 보관 후 자동 삭제]\n" + links.map((l) => `- ${l.name} (${fmtSize(l.size)}): ${l.url}`).join("\n");
 }
 
 export interface SendContext {
@@ -43,6 +91,8 @@ export interface SentMail {
   text: string;
   html: string;
   attachmentNames: string[];
+  /** 대용량 링크 첨부(보낸편지함 기록용) */
+  links: LinkAttachment[];
   trackId: string;
 }
 
@@ -86,7 +136,11 @@ export function toList(v: string | string[] | undefined): string[] {
 
 export async function sendMailCore(ctx: SendContext, input: SendInput): Promise<SendResult> {
   const { fromEmail, fromName, baseUrl } = ctx;
-  const { text, html, attachments, subject } = input;
+  const { attachments, subject } = input;
+  const links = input.links ?? [];
+  // 대용량 링크는 본문 끝에 안내 블록으로 붙인다. 내부 수신자에게는 첨부 목록에도 넣는다.
+  const html = links.length ? (input.html ?? (input.text ? `<div style="white-space:pre-wrap">${escapeHtml(input.text)}</div>` : "")) + linkBlockHtml(links) : input.html;
+  const text = links.length ? (input.text ?? "") + linkBlockText(links) : input.text;
 
   const resend = USE_SMTP ? null : new Resend(process.env.RESEND_API_KEY);
   const MAIL_DOMAIN = process.env.NEXT_PUBLIC_MAIL_DOMAIN ?? "mdl.kr";
@@ -112,7 +166,7 @@ export async function sendMailCore(ctx: SendContext, input: SendInput): Promise<
     const ccStr = ccList.length > 0 ? ccList.join(", ") : undefined;
     // BCC는 발신자 본인의 보낸편지함 기록에만 남긴다. 수신자 사본에 넣으면 숨은참조가 아니게 된다.
     const bccStr = bccList.length > 0 ? bccList.join(", ") : undefined;
-    const attachmentNames = (attachments ?? []).map((a) => a.filename ?? "attachment");
+    const attachmentNames = [...(attachments ?? []).map((a) => a.filename ?? "attachment"), ...links.map((l) => l.name)];
 
     const from = USE_SMTP
       ? (fromName ? `${fromName} <${fromEmail}>` : fromEmail)
@@ -209,9 +263,12 @@ export async function sendMailCore(ctx: SendContext, input: SendInput): Promise<
       // (픽셀 addr= 값 — 보낸편지함 UI가 mail.to를 쪼개 만든 키와 같아야 열람 표시가 붙는다).
       const deliverInternal = async (addr: string, recipient: string) => {
         const mailId = crypto.randomUUID();
-        const attachmentMeta = attachments?.length
+        const attachmentMeta: Record<string, unknown>[] = attachments?.length
           ? await uploadAttachmentsForRecipient(addr, mailId, attachments)
           : [];
+        for (const l of links) {
+          attachmentMeta.push({ name: l.name, contentType: l.contentType, size: l.size, url: l.url, large: true, expiresAt: l.expiresAt });
+        }
         await adminDb.collection("mails").doc(mailId).set({
           id: mailId,
           // 실제 수신자가 보는 것과 같게 To/Cc 전체를 남긴다. 폴더 분류는 deliveredTo가 담당.
@@ -290,6 +347,7 @@ export async function sendMailCore(ctx: SendContext, input: SendInput): Promise<
         text: text ?? "",
         html: html ?? text ?? "",
         attachmentNames,
+        links,
         trackId,
       },
     };

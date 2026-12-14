@@ -46,7 +46,7 @@ export interface Mail {
   date: string;
   read: boolean;
   createdAt: string;
-  attachments: { name: string; contentType?: string; size?: number; r2Key?: string; url?: string }[];
+  attachments: { name: string; contentType?: string; size?: number; r2Key?: string; url?: string; large?: boolean; expiresAt?: number; failed?: boolean; skipped?: string }[];
   failed?: boolean;
   failReason?: string;
   trash?: boolean;
@@ -359,6 +359,8 @@ export async function saveSentMail(data: {
   text: string;
   html: string;
   attachmentNames: string[];
+  /** 대용량 링크 첨부 — 보낸편지함에서도 링크로 열 수 있게 남긴다 */
+  links?: { name: string; size: number; url: string; expiresAt: number }[];
   failed?: boolean;
   failReason?: string;
   trackId?: string;
@@ -374,7 +376,10 @@ export async function saveSentMail(data: {
     date: new Date().toISOString(),
     read: true,
     type: "sent",
-    attachments: data.attachmentNames.map((name) => ({ name })),
+    attachments: [
+      ...data.attachmentNames.filter((n) => !data.links?.some((l) => l.name === n)).map((name) => ({ name })),
+      ...(data.links ?? []).map((l) => ({ name: l.name, size: l.size, url: l.url, large: true, expiresAt: l.expiresAt })),
+    ],
     createdAt: new Date().toISOString(),
     ...(data.failed ? { failed: true, failReason: data.failReason ?? "" } : {}),
     ...(data.trackId ? { trackId: data.trackId } : {}),

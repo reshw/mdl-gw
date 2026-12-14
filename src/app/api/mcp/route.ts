@@ -3,7 +3,7 @@ import { adminAuth, adminDb } from "@/lib/firebase-admin";
 import { authenticateToken, consumeSendQuota, LIMIT_PER_MINUTE, LIMIT_RECIPIENTS_PER_DAY, type McpPrincipal } from "@/lib/mcp-tokens";
 import { bareAddress, sendMailCore, type SendAttachment } from "@/lib/send-mail";
 import { CORS_HEADERS, originOf } from "@/lib/oauth";
-import { createUpload, markUploadsUsed, resolveUploads, UploadError, MAX_UPLOAD_BYTES } from "@/lib/uploads";
+import { BIGFILE_TTL_DAYS, createUpload, formatBytes, INLINE_LIMIT_BYTES, markInlineUploadsUsed, MAX_UPLOAD_BYTES, prepareAttachments, UploadError, type PreparedAttachments } from "@/lib/uploads";
 
 // Mailer 원격 MCP 서버 (Streamable HTTP, 무상태 JSON 응답).
 // 주소: https://<게이트웨이>/mcp (/api/mcp 도 같음)
@@ -66,7 +66,7 @@ const TOOLS = [
           type: "array",
           items: { type: "string" },
           maxItems: 10,
-          description: `create_upload로 올린 파일의 upload_id 목록(파일당·합계 ${MAX_UPLOAD_BYTES / 1024 / 1024}MB).`,
+          description: `create_upload로 올린 파일의 upload_id 목록. 합계 ${INLINE_LIMIT_BYTES / 1024 / 1024}MB까지는 일반 첨부, 넘으면 큰 파일부터 ${BIGFILE_TTL_DAYS}일짜리 대용량 다운로드 링크로 바뀐다.`,
         },
       },
       required: ["to", "subject"],
@@ -93,7 +93,7 @@ const TOOLS = [
       type: "object",
       properties: {
         filename: { type: "string", description: "받는 사람에게 보일 파일 이름" },
-        size: { type: "integer", description: `파일 크기(바이트). 최대 ${MAX_UPLOAD_BYTES / 1024 / 1024}MB` },
+        size: { type: "integer", description: `파일 크기(바이트). 최대 ${formatBytes(MAX_UPLOAD_BYTES)}` },
         content_type: { type: "string", description: "MIME 타입. 예: application/pdf" },
       },
       required: ["filename", "size"],
@@ -209,9 +209,9 @@ async function sendMail(p: McpPrincipal, args: Record<string, unknown>, baseUrl:
   const inline = parseAttachments(args.attachments);
   const uploadIds = args.attachment_ids === undefined ? [] : strList(args.attachment_ids, "attachment_ids");
   if (uploadIds.length > 10) throw new ToolError("attachment_ids는 최대 10개입니다.");
-  let uploaded: Awaited<ReturnType<typeof resolveUploads>> = { attachments: [], ids: [] };
+  let uploaded: PreparedAttachments = { attachments: [], links: [], inlineIds: [] };
   try {
-    if (uploadIds.length) uploaded = await resolveUploads(p.email, uploadIds);
+    if (uploadIds.length) uploaded = await prepareAttachments(p.email, uploadIds, baseUrl);
   } catch (e) {
     if (e instanceof UploadError) throw new ToolError(e.message);
     throw e;
@@ -223,10 +223,10 @@ async function sendMail(p: McpPrincipal, args: Record<string, unknown>, baseUrl:
 
   const result = await sendMailCore(
     { fromEmail: p.email, fromName: await displayName(p.email), baseUrl, source: SOURCE },
-    { to: rcpt.to, cc: rcpt.cc, bcc: rcpt.bcc, subject: content.subject, text: content.text || undefined, html: content.html, attachments }
+    { to: rcpt.to, cc: rcpt.cc, bcc: rcpt.bcc, subject: content.subject, text: content.text || undefined, html: content.html, attachments, links: uploaded.links }
   );
   if (!result.ok) throw new ToolError(`${result.error} (HTTP ${result.status})`);
-  if (uploaded.ids.length) await markUploadsUsed(uploaded.ids);
+  if (uploaded.inlineIds.length) await markInlineUploadsUsed(uploaded.inlineIds);
 
   // 보낸편지함 기록. 웹앱은 응답을 받은 클라이언트가 직접 쓰지만 여기엔 클라이언트가 없다.
   // SMTP 테넌트의 보낸편지함은 테넌트 개인 Firestore라 서버가 쓸 수 없다.
@@ -247,7 +247,10 @@ async function sendMail(p: McpPrincipal, args: Record<string, unknown>, baseUrl:
       date: now,
       read: true,
       type: "sent",
-      attachments: result.sentMail.attachmentNames.map((name) => ({ name })),
+      attachments: [
+        ...result.sentMail.attachmentNames.filter((n) => !result.sentMail.links.some((l) => l.name === n)).map((name) => ({ name })),
+        ...result.sentMail.links.map((l) => ({ name: l.name, size: l.size, url: l.url, large: true, expiresAt: l.expiresAt })),
+      ],
       createdAt: now,
       trackId: result.sentMail.trackId,
       source: SOURCE,
@@ -259,9 +262,14 @@ async function sendMail(p: McpPrincipal, args: Record<string, unknown>, baseUrl:
 
   const via = { internal: "내부 저장+푸시", external: "외부 발송", queue: "발송 큐 등록" } as const;
   const lines = result.delivered.map((d) => `  - ${d.recipient}: ${via[d.via]}`);
+  const linkLines = uploaded.links.map((l) => `  - ${l.name} (${formatBytes(l.size)}): ${l.url}`);
+  const linkNote = linkLines.length ? `\n대용량 첨부 ${linkLines.length}개는 ${BIGFILE_TTL_DAYS}일짜리 다운로드 링크로 보냈습니다:\n${linkLines.join("\n")}` : "";
   return toolResult(
-    `발송 완료: ${p.email} → ${result.delivered.length}명${note}\n${lines.join("\n")}\ntrackId: ${result.sentMail.trackId}`,
-    { ok: true, from: p.email, trackId: result.sentMail.trackId, mailId: sentMailId, recipients: result.delivered }
+    `발송 완료: ${p.email} → ${result.delivered.length}명${note}\n${lines.join("\n")}${linkNote}\ntrackId: ${result.sentMail.trackId}`,
+    {
+      ok: true, from: p.email, trackId: result.sentMail.trackId, mailId: sentMailId, recipients: result.delivered,
+      large_attachments: uploaded.links.map((l) => ({ name: l.name, size: l.size, url: l.url, expires_at: new Date(l.expiresAt).toISOString() })),
+    }
   );
 }
 

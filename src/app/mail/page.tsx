@@ -1570,7 +1570,18 @@ export default function MailPage() {
                       className="flex items-center gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-xs text-zinc-700 hover:bg-zinc-50"
                     >
                       <span>{att.name}</span>
-                      {att.size != null && <span className="text-zinc-400">{(att.size / 1024).toFixed(0)}KB</span>}
+                      {att.size != null && (
+                        <span className="text-zinc-400">
+                          {att.size >= 1024 * 1024 ? `${(att.size / 1024 / 1024).toFixed(1)}MB` : `${(att.size / 1024).toFixed(0)}KB`}
+                        </span>
+                      )}
+                      {att.large && att.expiresAt != null && (
+                        Date.now() > att.expiresAt
+                          ? <span className="text-[10px] text-zinc-400 bg-zinc-100 rounded px-1">만료됨</span>
+                          : <span className="text-[10px] text-amber-700 bg-amber-100 rounded px-1">
+                              대용량 · {new Date(att.expiresAt).toLocaleDateString("ko-KR", { timeZone: "Asia/Seoul", month: "numeric", day: "numeric" })}까지
+                            </span>
+                      )}
                     </a>
                   );
                 })}

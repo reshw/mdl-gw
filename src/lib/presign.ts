@@ -29,7 +29,7 @@ function awsEscape(s: string): string {
  * (Content-Type 포함). 본문 해시는 UNSIGNED-PAYLOAD.
  */
 export async function presignUrl(
-  method: "GET" | "PUT" | "HEAD",
+  method: "GET" | "PUT" | "HEAD" | "DELETE",
   key: string,
   expiresSec: number,
   opts: { bucket?: string; query?: Record<string, string> } = {}
@@ -62,6 +62,20 @@ export async function presignUrl(
   const signature = hex(await hmac(kSigning, toSign));
 
   return `https://${HOST}${path}?${query}&X-Amz-Signature=${signature}`;
+}
+
+/** 내려받기용 서명 URL. 저장 이름(한글 포함)을 Content-Disposition으로 지정한다. */
+export async function presignDownload(key: string, filename: string, expiresSec = 600, bucket?: string): Promise<string> {
+  return presignUrl("GET", key, expiresSec, {
+    bucket,
+    query: { "response-content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(filename)}` },
+  });
+}
+
+/** 객체 삭제. 이미 없으면(404) 성공으로 본다. */
+export async function s3Delete(key: string, bucket?: string): Promise<void> {
+  const res = await fetch(await presignUrl("DELETE", key, 60, { bucket }), { method: "DELETE" });
+  if (!res.ok && res.status !== 404) throw new Error(`스토리지 삭제 실패 (${res.status}): ${await res.text()}`);
 }
 
 /** 객체가 있으면 크기·타입, 없으면 null. */

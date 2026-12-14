@@ -76,14 +76,16 @@
 <table class="two">
   <tr><th><span class="ok">●</span> 할 수 있음</th><th><span class="no">●</span> 할 수 없음</th></tr>
   <tr><td>내 주소로 메일 발송 (받는사람 · 참조 · 숨은참조)</td><td>다른 사람 주소로 보내기</td></tr>
-  <tr><td>파일 첨부 (최대 5개, 합계 3MB)</td><td>받은편지함 읽기 · 검색</td></tr>
+  <tr><td>파일 첨부 (파일당 최대 2GB)</td><td>받은편지함 읽기 · 검색</td></tr>
   <tr><td>임시보관함에 저장</td><td>메일 삭제 · 이동</td></tr>
-  <tr><td>보낸 메일 열람 여부 확인</td><td>3MB를 넘는 첨부 (대용량 첨부는 준비 중)</td></tr>
+  <tr><td>보낸 메일 열람 여부 확인</td><td>보낸 메일 회수 · 수정</td></tr>
 </table>
 <ul>
   <li>같은 회사 주소로 보내면 받는 사람 받은편지함에 바로 들어가고 앱 푸시가 갑니다.</li>
   <li>Claude로 보낸 메일도 내 <b>보낸편지함</b>에 남습니다.</li>
   <li>발송 상한은 <b>분당 10통, 하루 수신자 200명</b>입니다.</li>
+  <li><b>첨부:</b> 합계 20MB까지는 일반 첨부로 갑니다. 넘으면 큰 파일부터 <b>대용량 첨부 다운로드 링크</b>로 바뀌고, 링크는 <b>7일 뒤 자동 삭제</b>됩니다. 받는 사람은 로그인 없이 링크로 내려받습니다.</li>
+  <li>내 PC의 파일을 첨부하려면 Claude가 파일을 올릴 수 있어야 합니다(Claude Code처럼 명령을 실행할 수 있는 환경). 웹·모바일 Claude에서는 아주 작은 파일만 직접 첨부됩니다.</li>
 </ul>
 
 <h2>6. 연결 끊기</h2>
@@ -96,6 +98,8 @@
   <tr><td>한동안 잘 되다가 &ldquo;인증 필요&rdquo;</td><td>연결이 끊긴 상태입니다(설정에서 끊었거나 90일 동안 쓰지 않음). Claude에서 다시 <b>연결</b></td></tr>
   <tr><td>로그인 화면에 &ldquo;연결할 수 없습니다&rdquo;</td><td>Claude에서 커넥터를 삭제하고 처음부터 다시 추가</td></tr>
   <tr><td>&ldquo;분당 발송 상한&rdquo; 오류</td><td>1분 뒤 다시 요청</td></tr>
+  <tr><td>새 기능(예: 첨부 업로드)이 안 보임</td><td>이미 열려 있던 대화에는 반영되지 않습니다. <b>새 대화</b>를 열거나 커넥터를 다시 연결</td></tr>
+  <tr><td>&ldquo;업로드가 만료됐습니다&rdquo;</td><td>올린 뒤 24시간 안에 보내지 않은 파일입니다. 다시 올려서 보내기</td></tr>
   <tr><td>SMTP 방식 회사 계정</td><td>임시보관함 저장이 되지 않고, 보낸편지함 기록이 남지 않습니다</td></tr>
 </table>
 
@@ -105,10 +109,12 @@
     <tr><th style="width:28%">항목</th><th>내용</th></tr>
     <tr><td>인증 방식</td><td>MCP 표준 OAuth 2.1입니다. PKCE(S256), 동적 클라이언트 등록, 리프레시 토큰 회전을 씁니다. 사용자 인증은 기존 Firebase 로그인을 그대로 씁니다.</td></tr>
     <tr><td>토큰</td><td>액세스 토큰 1시간, 리프레시 토큰 90일(갱신할 때마다 연장)입니다. 서버에는 SHA-256 해시만 저장합니다.</td></tr>
-    <tr><td>Firestore 컬렉션</td><td><code>oauthClients</code> · <code>oauthCodes</code> · <code>oauthGrants</code> · <code>mcpTokens</code>(개인 토큰). 모두 Admin SDK 전용이고 보안 규칙에 열지 않습니다.</td></tr>
+    <tr><td>Firestore 컬렉션</td><td><code>oauthClients</code> · <code>oauthCodes</code> · <code>oauthGrants</code> · <code>mcpTokens</code>(개인 토큰) · <code>uploads</code>(첨부 업로드) · <code>bigFiles</code>(대용량 링크). 모두 Admin SDK 전용이고 보안 규칙에 열지 않습니다.</td></tr>
     <tr><td>발송 기록 표식</td><td><code>source: "claude-mcp"</code></td></tr>
     <tr><td>발송 상한 조정</td><td>환경변수 <code>MCP_SEND_PER_MINUTE</code>, <code>MCP_SEND_RECIPIENTS_PER_DAY</code></td></tr>
     <tr><td>엔드포인트</td><td><code>/mcp</code>(= <code>/api/mcp</code>), <code>/.well-known/oauth-protected-resource</code>, <code>/.well-known/oauth-authorization-server</code>, <code>/oauth/authorize</code>, <code>/api/oauth/token</code> · <code>register</code> · <code>revoke</code></td></tr>
+    <tr><td>첨부 업로드</td><td><code>create_upload</code>로 서명된 PUT 주소(1시간)를 받아 스토리지에 직접 올리고, <code>send_mail</code>에 <code>attachment_ids</code>로 넘깁니다. 서버 요청 본문 상한(4.5MB)과 무관합니다.</td></tr>
+    <tr><td>대용량 링크 · 자동 삭제</td><td>공개 페이지 <code>/f/{id}</code>, 내려받기는 10분짜리 서명 주소로 넘깁니다. 매일 03:00(KST) Vercel Cron <code>/api/cron/cleanup</code>이 만료된 객체를 지웁니다(링크 7일, 안 쓴 업로드 24시간, 일반 첨부로 쓰인 업로드 1시간).</td></tr>
     <tr><td>개인 액세스 토큰</td><td>로그인 창을 띄울 수 없는 도구용 예비 수단입니다. 설정 화면의 &ldquo;고급&rdquo;에서 발급하고 <code>Authorization: Bearer</code> 헤더로 씁니다.</td></tr>
   </table>
 </div>
