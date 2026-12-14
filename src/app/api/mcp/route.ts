@@ -3,6 +3,7 @@ import { adminAuth, adminDb } from "@/lib/firebase-admin";
 import { authenticateToken, consumeSendQuota, LIMIT_PER_MINUTE, LIMIT_RECIPIENTS_PER_DAY, type McpPrincipal } from "@/lib/mcp-tokens";
 import { bareAddress, sendMailCore, type SendAttachment } from "@/lib/send-mail";
 import { CORS_HEADERS, originOf } from "@/lib/oauth";
+import { createUpload, markUploadsUsed, resolveUploads, UploadError, MAX_UPLOAD_BYTES } from "@/lib/uploads";
 
 // Mailer 원격 MCP 서버 (Streamable HTTP, 무상태 JSON 응답).
 // 주소: https://<게이트웨이>/mcp (/api/mcp 도 같음)
@@ -50,7 +51,7 @@ const TOOLS = [
         attachments: {
           type: "array",
           maxItems: MAX_ATTACH_COUNT,
-          description: `첨부(최대 ${MAX_ATTACH_COUNT}개, 합계 ${MAX_ATTACH_TOTAL_BYTES / 1024 / 1024}MB).`,
+          description: `작은 첨부를 본문에 직접 실을 때(최대 ${MAX_ATTACH_COUNT}개, 합계 ${MAX_ATTACH_TOTAL_BYTES / 1024 / 1024}MB). 로컬 파일은 create_upload 후 attachment_ids를 쓰는 편이 낫다.`,
           items: {
             type: "object",
             properties: {
@@ -60,6 +61,12 @@ const TOOLS = [
             },
             required: ["filename", "content_base64"],
           },
+        },
+        attachment_ids: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 10,
+          description: `create_upload로 올린 파일의 upload_id 목록(파일당·합계 ${MAX_UPLOAD_BYTES / 1024 / 1024}MB).`,
         },
       },
       required: ["to", "subject"],
@@ -76,6 +83,22 @@ const TOOLS = [
       required: ["subject"],
     },
     annotations: { title: "임시보관함에 저장", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "create_upload",
+    description:
+      "첨부할 파일을 올릴 업로드 주소를 만든다. 반환된 upload_url로 파일을 HTTP PUT 한 뒤(curl 예시 포함), " +
+      "send_mail의 attachment_ids에 upload_id를 넣는다. 로컬 파일을 첨부할 때 쓴다. 업로드 주소는 30분, 업로드는 24시간 유효.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        filename: { type: "string", description: "받는 사람에게 보일 파일 이름" },
+        size: { type: "integer", description: `파일 크기(바이트). 최대 ${MAX_UPLOAD_BYTES / 1024 / 1024}MB` },
+        content_type: { type: "string", description: "MIME 타입. 예: application/pdf" },
+      },
+      required: ["filename", "size"],
+    },
+    annotations: { title: "첨부 업로드 준비", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   {
     name: "get_mail_status",
@@ -183,7 +206,17 @@ async function displayName(email: string): Promise<string> {
 async function sendMail(p: McpPrincipal, args: Record<string, unknown>, baseUrl: string) {
   const rcpt = parseRecipients(args, true);
   const content = parseContent(args);
-  const attachments = parseAttachments(args.attachments);
+  const inline = parseAttachments(args.attachments);
+  const uploadIds = args.attachment_ids === undefined ? [] : strList(args.attachment_ids, "attachment_ids");
+  if (uploadIds.length > 10) throw new ToolError("attachment_ids는 최대 10개입니다.");
+  let uploaded: Awaited<ReturnType<typeof resolveUploads>> = { attachments: [], ids: [] };
+  try {
+    if (uploadIds.length) uploaded = await resolveUploads(p.email, uploadIds);
+  } catch (e) {
+    if (e instanceof UploadError) throw new ToolError(e.message);
+    throw e;
+  }
+  const attachments = [...inline, ...uploaded.attachments];
 
   const quota = await consumeSendQuota(p, rcpt.uniqueRecipients);
   if (!quota.ok) throw new ToolError(quota.reason);
@@ -193,6 +226,7 @@ async function sendMail(p: McpPrincipal, args: Record<string, unknown>, baseUrl:
     { to: rcpt.to, cc: rcpt.cc, bcc: rcpt.bcc, subject: content.subject, text: content.text || undefined, html: content.html, attachments }
   );
   if (!result.ok) throw new ToolError(`${result.error} (HTTP ${result.status})`);
+  if (uploaded.ids.length) await markUploadsUsed(uploaded.ids);
 
   // 보낸편지함 기록. 웹앱은 응답을 받은 클라이언트가 직접 쓰지만 여기엔 클라이언트가 없다.
   // SMTP 테넌트의 보낸편지함은 테넌트 개인 Firestore라 서버가 쓸 수 없다.
@@ -289,6 +323,26 @@ async function getMailStatus(p: McpPrincipal, args: Record<string, unknown>) {
   return toolResult(`"${subject}" — ${summary}`, { trackId, openedBy, notOpened });
 }
 
+async function createUploadTool(p: McpPrincipal, args: Record<string, unknown>) {
+  const filename = typeof args.filename === "string" ? args.filename : "";
+  const size = typeof args.size === "number" ? args.size : Number(args.size);
+  const contentType = typeof args.content_type === "string" ? args.content_type : "";
+  try {
+    const u = await createUpload(p.email, filename, size, contentType);
+    const ct = contentType || "application/octet-stream";
+    return toolResult(
+      `업로드 준비 완료: ${u.filename}\nupload_id: ${u.uploadId}\n` +
+        `이 주소로 파일을 PUT 하세요(${u.expiresIn / 60}분 유효):\n` +
+        `curl -sS --fail -X PUT -T "<로컬 파일 경로>" -H "Content-Type: ${ct}" "${u.putUrl}"\n` +
+        `업로드 후 send_mail의 attachment_ids에 "${u.uploadId}"를 넣으세요.`,
+      { upload_id: u.uploadId, upload_url: u.putUrl, method: "PUT", headers: { "Content-Type": ct }, expires_in: u.expiresIn, filename: u.filename }
+    );
+  } catch (e) {
+    if (e instanceof UploadError) throw new ToolError(e.message);
+    throw e;
+  }
+}
+
 function whoami(p: McpPrincipal) {
   return toolResult(
     `발신 주소: ${p.email}\n토큰: ${p.tokenName || "(이름 없음)"}\n상한: 분당 ${LIMIT_PER_MINUTE}통, 하루 수신자 ${LIMIT_RECIPIENTS_PER_DAY}명\n전송 방식: ${USE_SMTP ? "SMTP(발송 큐)" : "Resend + 내부 직접 저장"}`,
@@ -302,6 +356,7 @@ async function callTool(p: McpPrincipal, name: string, args: Record<string, unkn
       case "send_mail": return await sendMail(p, args, baseUrl);
       case "create_draft": return await createDraft(p, args);
       case "get_mail_status": return await getMailStatus(p, args);
+      case "create_upload": return await createUploadTool(p, args);
       case "whoami": return whoami(p);
       default: return null;
     }
