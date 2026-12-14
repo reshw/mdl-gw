@@ -45,6 +45,19 @@ export default function MailPage() {
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [draftsLoaded, setDraftsLoaded] = useState(false);
   const [selected, setSelected] = useState<Mail | null>(null);
+  // 큰 본문(htmlR2Key)은 R2에서 따로 불러온다. 어느 메일의 본문인지 id로 묶어 둔다.
+  const [bigBody, setBigBody] = useState<{ id: string; html: string | null; error?: boolean } | null>(null);
+  useEffect(() => {
+    const id = selected?.id;
+    const key = selected?.htmlR2Key;
+    if (!id || !key) return;
+    let cancelled = false;
+    fetch(`/api/attachment?key=${encodeURIComponent(key)}`)
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))))
+      .then((html) => { if (!cancelled) setBigBody({ id, html }); })
+      .catch(() => { if (!cancelled) setBigBody({ id, html: null, error: true }); });
+    return () => { cancelled = true; };
+  }, [selected?.id, selected?.htmlR2Key]);
   const [composing, setComposing] = useState(false);
   const [editingDraft, setEditingDraft] = useState<Draft | undefined>(undefined);
   const [composeInit, setComposeInit] = useState<{ to?: string[]; cc?: string[]; subject?: string; html?: string; forwardAttachments?: { name: string; r2Key?: string; contentType?: string; size?: number }[] } | undefined>(undefined);
@@ -1493,8 +1506,19 @@ export default function MailPage() {
                   <p className="text-sm font-medium text-red-700">
                     ⚠️ {folder === "sent" ? "발송 실패" : "수신 처리 실패"}
                   </p>
+                  {selected.originalSubject && (
+                    <p className="text-sm text-zinc-800 mt-1">원래 제목: {selected.originalSubject}</p>
+                  )}
                   {selected.failReason && (
                     <p className="text-xs text-red-500 mt-0.5">{selected.failReason}</p>
+                  )}
+                  {selected.rawR2Key && (
+                    <a
+                      href={`/api/attachment?key=${encodeURIComponent(selected.rawR2Key)}`}
+                      className="inline-block mt-2 rounded-lg border border-red-200 bg-white px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+                    >
+                      원문(.eml) 내려받기{selected.rawSize ? ` · ${(selected.rawSize / 1024 / 1024).toFixed(1)}MB` : ""}
+                    </a>
                   )}
                   {folder !== "sent" && (
                     <p className="text-xs text-zinc-500 mt-1">발신자({selected.from})에게 메일을 다시 보내달라고 요청해 주세요.</p>
@@ -1521,9 +1545,23 @@ export default function MailPage() {
             )}
 
             <div className="border-t border-zinc-200 pt-6">
-              {selected.html ? (
+              {(() => {
+                if (!selected.htmlR2Key) return null;
+                if (bigBody?.id !== selected.id) return <p className="text-sm text-zinc-400">본문을 불러오는 중...</p>;
+                if (bigBody.error) return (
+                  <p className="text-sm text-zinc-500">
+                    본문을 불러오지 못했습니다.{" "}
+                    <a href={`/api/attachment?key=${encodeURIComponent(selected.htmlR2Key)}`} className="text-blue-600 underline">전체 본문 내려받기</a>
+                  </p>
+                );
+                return null;
+              })()}
+              {(() => {
+                const bodyHtml = selected.htmlR2Key ? (bigBody?.id === selected.id ? bigBody.html : null) : selected.html;
+                if (selected.htmlR2Key && !bodyHtml) return null;
+                return bodyHtml ? (
                 <iframe
-                  srcDoc={/<head/i.test(selected.html) ? selected.html.replace(/(<head[^>]*>)/i, '$1<base target="_blank">') : '<base target="_blank">' + selected.html}
+                  srcDoc={/<head/i.test(bodyHtml) ? bodyHtml.replace(/(<head[^>]*>)/i, '$1<base target="_blank">') : '<base target="_blank">' + bodyHtml}
                   className="w-full border-0"
                   style={{ height: "600px" }}
                   sandbox="allow-same-origin allow-scripts allow-popups allow-popups-to-escape-sandbox"
@@ -1537,7 +1575,8 @@ export default function MailPage() {
                 />
               ) : (
                 <pre className="mail-plaintext text-sm text-zinc-700 whitespace-pre-wrap">{selected.text}</pre>
-              )}
+                );
+              })()}
             </div>
 
           </div>
@@ -1555,9 +1594,12 @@ export default function MailPage() {
                   if (!href) return (
                     <span
                       key={i}
-                      className="flex items-center gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-xs text-zinc-400"
+                      className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-400"
+                      title={att.failed ? "보낸 쪽 메일에는 있었지만 저장하는 중 실패했습니다" : att.skipped ? "25MB를 넘어 저장하지 않았습니다" : undefined}
                     >
                       {att.name}
+                      {att.failed && <span className="text-[10px] text-red-600 bg-red-50 rounded px-1">첨부 수신 실패</span>}
+                      {att.skipped === "too_large" && <span className="text-[10px] text-amber-700 bg-amber-100 rounded px-1">25MB 초과로 받지 못함</span>}
                     </span>
                   );
                   return (

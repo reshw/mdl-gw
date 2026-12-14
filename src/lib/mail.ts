@@ -49,6 +49,12 @@ export interface Mail {
   attachments: { name: string; contentType?: string; size?: number; r2Key?: string; url?: string; large?: boolean; expiresAt?: number; failed?: boolean; skipped?: string }[];
   failed?: boolean;
   failReason?: string;
+  /** 수신 워커: 본문이 커서 R2에 따로 저장된 전체 HTML(있으면 html 대신 이걸 불러온다) */
+  htmlR2Key?: string;
+  /** 수신 실패 문서: 원문 .eml 보관 위치와 파싱된 원래 정보 */
+  rawR2Key?: string;
+  rawSize?: number;
+  originalSubject?: string;
   trash?: boolean;
   /** 스팸함. 수신 워커가 판정하거나(blocked: 차단 발신자, auth: 발신자 인증 실패) 사용자가 신고(user)한다. */
   spam?: boolean;
