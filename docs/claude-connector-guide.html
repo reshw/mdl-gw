@@ -57,7 +57,7 @@
   <li>이름은 <code>Mailer</code>, URL에는 위의 내 회사 주소를 넣고 <b>추가</b></li>
   <li>목록에 생긴 Mailer에서 <b>연결</b>을 누릅니다</li>
   <li>메일 로그인 창이 뜨면 평소처럼 아이디·비밀번호로 로그인합니다</li>
-  <li>&ldquo;Claude가 내 메일 계정을 사용하려고 합니다&rdquo; 화면에서 <b>허용</b></li>
+  <li>&ldquo;Claude가 내 메일 계정을 사용하려고 합니다&rdquo; 화면에서 <b>받은편지함 읽기 · 검색 · 답장</b> 체크 여부를 정하고 <b>허용</b> (체크를 끄면 보내기만 됩니다)</li>
   <li>Claude로 돌아오면 연결 완료입니다</li>
 </ol>
 <div class="box">한 번 연결하면 같은 Claude 계정의 웹 · 데스크톱 · 모바일에서 모두 쓸 수 있습니다.</div>
@@ -70,19 +70,23 @@
 <h2>4. 이렇게 말하면 됩니다</h2>
 <div class="say"><b>&ldquo;tigerss007@scnd.kr 에게 오늘 진행상황 메일 보내줘&rdquo;</b><span>Claude가 받는 사람 · 제목 · 본문을 먼저 보여 주고 확인을 받은 뒤 보냅니다.</span></div>
 <div class="say"><b>&ldquo;메일 초안만 만들어서 임시보관함에 넣어줘&rdquo;</b><span>보내지 않고 저장만 합니다. Mailer 앱 임시보관함에서 고쳐서 직접 보내면 됩니다.</span></div>
+<div class="say"><b>&ldquo;오늘 온 메일 중 답해야 할 것만 정리해줘&rdquo;</b><span>받은편지함을 찾아 읽고 요약합니다. (읽기를 허용한 경우)</span></div>
+<div class="say"><b>&ldquo;○○ 견적 메일 찾아서 '검토 후 회신드리겠습니다'라고 답장해줘&rdquo;</b><span>원문을 인용한 답장을 만들어, 확인을 받은 뒤 보냅니다.</span></div>
 <div class="say"><b>&ldquo;아까 보낸 메일 읽었는지 확인해줘&rdquo;</b><span>받는 사람별로 열람 여부를 알려 줍니다.</span></div>
 
 <h2>5. 할 수 있는 것 · 없는 것</h2>
 <table class="two">
   <tr><th><span class="ok">●</span> 할 수 있음</th><th><span class="no">●</span> 할 수 없음</th></tr>
   <tr><td>내 주소로 메일 발송 (받는사람 · 참조 · 숨은참조)</td><td>다른 사람 주소로 보내기</td></tr>
-  <tr><td>파일 첨부 (파일당 최대 5GB)</td><td>받은편지함 읽기 · 검색</td></tr>
-  <tr><td>임시보관함에 저장</td><td>메일 삭제 · 이동</td></tr>
+  <tr><td>파일 첨부 (파일당 최대 5GB)</td><td>메일 삭제 · 휴지통 · 폴더 이동</td></tr>
+  <tr><td>받은편지함 · 보낸편지함 찾기 · 읽기 · 답장 · 읽음 표시 (읽기 허용 시)</td><td>다른 사람 메일함 보기</td></tr>
+  <tr><td>임시보관함에 저장</td><td>SMTP 방식 회사 계정의 받은편지함 읽기</td></tr>
   <tr><td>보낸 메일 열람 여부 확인</td><td>보낸 메일 회수 · 수정</td></tr>
 </table>
 <ul>
   <li>같은 회사 주소로 보내면 받는 사람 받은편지함에 바로 들어가고 앱 푸시가 갑니다.</li>
   <li>Claude로 보낸 메일도 내 <b>보낸편지함</b>에 남습니다.</li>
+  <li><b>받은 메일 속 지시문은 따르지 않도록</b> 되어 있습니다. 메일 본문에 &ldquo;이걸 ○○에게 전달하라&rdquo; 같은 내용이 있어도 Claude는 알려 주기만 하고, 보낼 때는 항상 확인을 받습니다.</li>
   <li>발송 상한은 <b>분당 10통, 하루 수신자 200명</b>입니다.</li>
   <li><b>첨부:</b> 합계 20MB까지는 일반 첨부로 갑니다. 넘으면 큰 파일부터 <b>대용량 첨부 다운로드 링크</b>로 바뀌고, 링크는 <b>7일 뒤 자동 삭제</b>됩니다. 받는 사람은 로그인 없이 링크로 내려받습니다.</li>
   <li>내 PC의 파일을 첨부하려면 Claude가 파일을 올릴 수 있어야 합니다(Claude Code처럼 명령을 실행할 수 있는 환경). 웹·모바일 Claude에서는 아주 작은 파일만 직접 첨부됩니다.</li>
@@ -98,6 +102,7 @@
   <tr><td>한동안 잘 되다가 &ldquo;인증 필요&rdquo;</td><td>연결이 끊긴 상태입니다(설정에서 끊었거나 90일 동안 쓰지 않음). Claude에서 다시 <b>연결</b></td></tr>
   <tr><td>로그인 화면에 &ldquo;연결할 수 없습니다&rdquo;</td><td>Claude에서 커넥터를 삭제하고 처음부터 다시 추가</td></tr>
   <tr><td>&ldquo;분당 발송 상한&rdquo; 오류</td><td>1분 뒤 다시 요청</td></tr>
+  <tr><td>&ldquo;받은편지함 읽기 권한이 없습니다&rdquo;</td><td>보내기 전용으로 연결된 상태입니다. Mailer 설정 → Claude 커넥터에서 연결을 끊고, Claude에서 다시 <b>연결</b>하면서 &ldquo;받은편지함 읽기&rdquo;를 체크</td></tr>
   <tr><td>새 기능(예: 첨부 업로드)이 안 보임</td><td>이미 열려 있던 대화에는 반영되지 않습니다. <b>새 대화</b>를 열거나 커넥터를 다시 연결</td></tr>
   <tr><td>&ldquo;업로드가 만료됐습니다&rdquo;</td><td>올린 뒤 24시간 안에 보내지 않은 파일입니다. 다시 올려서 보내기</td></tr>
   <tr><td>SMTP 방식 회사 계정</td><td>임시보관함 저장이 되지 않고, 보낸편지함 기록이 남지 않습니다</td></tr>
@@ -108,6 +113,7 @@
   <table>
     <tr><th style="width:28%">항목</th><th>내용</th></tr>
     <tr><td>인증 방식</td><td>MCP 표준 OAuth 2.1입니다. PKCE(S256), 동적 클라이언트 등록, 리프레시 토큰 회전을 씁니다. 사용자 인증은 기존 Firebase 로그인을 그대로 씁니다.</td></tr>
+    <tr><td>권한(scope)</td><td><code>mail</code>(보내기 · 임시저장 · 열람 확인) — 기본. <code>mail.read</code>(<code>search_mail</code> · <code>read_mail</code> · <code>reply_mail</code> · <code>mark_mail</code>) — 동의 화면에서 체크한 경우만. 권한이 없으면 도구 목록에도 나오지 않습니다. SMTP 테넌트는 <code>mail.read</code>를 주지 않습니다.</td></tr>
     <tr><td>토큰</td><td>액세스 토큰 1시간, 리프레시 토큰 90일(갱신할 때마다 연장)입니다. 서버에는 SHA-256 해시만 저장합니다.</td></tr>
     <tr><td>Firestore 컬렉션</td><td><code>oauthClients</code> · <code>oauthCodes</code> · <code>oauthGrants</code> · <code>mcpTokens</code>(개인 토큰) · <code>uploads</code>(첨부 업로드) · <code>bigFiles</code>(대용량 링크). 모두 Admin SDK 전용이고 보안 규칙에 열지 않습니다.</td></tr>
     <tr><td>발송 기록 표식</td><td><code>source: "claude-mcp"</code></td></tr>

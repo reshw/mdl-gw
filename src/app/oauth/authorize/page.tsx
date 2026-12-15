@@ -12,7 +12,7 @@ import { Mail, ShieldCheck } from "lucide-react";
 const USE_SMTP = process.env.NEXT_PUBLIC_MAIL_TRANSPORT === "smtp";
 const MAIL_DOMAIN = process.env.NEXT_PUBLIC_MAIL_DOMAIN || "mdl.kr";
 
-type Info = { clientName: string; redirectHost: string };
+type Info = { clientName: string; redirectHost: string; readAvailable?: boolean };
 
 export default function AuthorizePage() {
   const { user, loading, mailEmail } = useAuth();
@@ -20,6 +20,7 @@ export default function AuthorizePage() {
   const [info, setInfo] = useState<Info | null>(null);
   const [fatal, setFatal] = useState("");
   const [busy, setBusy] = useState(false);
+  const [allowRead, setAllowRead] = useState(true);
   const [error, setError] = useState("");
   const [id, setId] = useState("");
   const [password, setPassword] = useState("");
@@ -67,7 +68,7 @@ export default function AuthorizePage() {
       const res = await fetch("/api/oauth/authorize", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ ...query, decision }),
+        body: JSON.stringify({ ...query, decision, allowRead: allowRead && info?.readAvailable ? "1" : "0" }),
       });
       const d = await res.json().catch(() => ({}));
       if (d.redirect) { window.location.replace(d.redirect); return; }
@@ -148,8 +149,17 @@ export default function AuthorizePage() {
             <span>임시보관함에 메일 저장, 보낸 메일 열람 여부 확인</span>
           </li>
         </ul>
+        {info.readAvailable && (
+          <label className="flex gap-3 items-start rounded-lg border border-zinc-200 px-3 py-2.5 mb-5 cursor-pointer hover:bg-zinc-50">
+            <input type="checkbox" checked={allowRead} onChange={(e) => setAllowRead(e.target.checked)} className="mt-0.5" />
+            <span className="text-sm text-zinc-700">
+              <b className="font-medium">받은편지함 읽기 · 검색 · 답장</b>
+              <span className="block text-xs text-zinc-400 mt-0.5">끄면 보내기만 할 수 있습니다. 메일 삭제는 어느 경우에도 할 수 없습니다.</span>
+            </span>
+          </label>
+        )}
         <p className="text-xs text-zinc-400 mb-5">
-          받은편지함은 읽을 수 없습니다. 다른 주소로는 보낼 수 없고 발송량은 제한됩니다.
+          {!(info.readAvailable && allowRead) && "받은편지함은 읽을 수 없습니다. "}다른 주소로는 보낼 수 없고 발송량은 제한됩니다.
           설정 → Claude 커넥터에서 언제든 연결을 끊을 수 있습니다.
         </p>
         <p className="text-[11px] text-zinc-400 mb-4">허용하면 <b className="text-zinc-500">{info.redirectHost}</b>(으)로 돌아갑니다.</p>

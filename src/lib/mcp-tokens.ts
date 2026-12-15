@@ -1,6 +1,6 @@
 import { adminDb } from "@/lib/firebase-admin";
 import { sha256 } from "@/lib/hash";
-import { ACCESS_PREFIX } from "@/lib/oauth";
+import { ACCESS_PREFIX, READ_SCOPE } from "@/lib/oauth";
 
 // Claude 커넥터(MCP)용 개인 액세스 토큰.
 // - 원문은 발급 응답에서 단 한 번만 보여 주고, 서버에는 SHA-256 해시만 저장한다.
@@ -21,6 +21,7 @@ export interface McpTokenInfo {
   prefix: string;
   createdAt: string;
   lastUsedAt: string | null;
+  canRead: boolean;
 }
 
 export interface McpPrincipal {
@@ -29,6 +30,8 @@ export interface McpPrincipal {
   tokenId: string;
   email: string;
   tokenName: string;
+  /** 받은편지함 읽기·검색·답장 허용 여부(mail.read) */
+  canRead: boolean;
 }
 
 function randomToken(): string {
@@ -49,13 +52,14 @@ export async function listTokens(email: string): Promise<McpTokenInfo[]> {
         prefix: v.prefix ?? "",
         createdAt: v.createdAt ?? "",
         lastUsedAt: v.lastUsedAt ?? null,
+        canRead: !!v.canRead,
       };
     })
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 /** 새 토큰을 발급한다. 반환된 token 원문은 이 호출이 유일한 기회다. */
-export async function createToken(email: string, name: string): Promise<{ token: string; info: McpTokenInfo }> {
+export async function createToken(email: string, name: string, canRead = false): Promise<{ token: string; info: McpTokenInfo }> {
   const active = await listTokens(email);
   if (active.length >= MAX_ACTIVE_TOKENS) {
     throw new Error(`토큰은 최대 ${MAX_ACTIVE_TOKENS}개까지 만들 수 있습니다. 안 쓰는 토큰을 먼저 폐기해주세요.`);
@@ -71,9 +75,10 @@ export async function createToken(email: string, name: string): Promise<{ token:
     createdAt: now,
     lastUsedAt: null,
     revokedAt: null,
+    canRead,
   };
   await ref.set(doc);
-  return { token, info: { id: ref.id, name, prefix: doc.prefix, createdAt: now, lastUsedAt: null } };
+  return { token, info: { id: ref.id, name, prefix: doc.prefix, createdAt: now, lastUsedAt: null, canRead } };
 }
 
 export async function revokeToken(email: string, id: string): Promise<boolean> {
@@ -103,7 +108,7 @@ export async function authenticateToken(authHeader: string | null): Promise<McpP
   if (Date.now() - last > 5 * 60_000) {
     doc.ref.update({ lastUsedAt: new Date().toISOString() }).catch(() => {});
   }
-  return { collection: "mcpTokens", tokenId: doc.id, email: v.email, tokenName: v.name ?? "" };
+  return { collection: "mcpTokens", tokenId: doc.id, email: v.email, tokenName: v.name ?? "", canRead: !!v.canRead };
 }
 
 async function authenticateOAuth(token: string): Promise<McpPrincipal | null> {
@@ -116,7 +121,7 @@ async function authenticateOAuth(token: string): Promise<McpPrincipal | null> {
   if (Date.now() - last > 5 * 60_000) {
     doc.ref.update({ lastUsedAt: new Date().toISOString() }).catch(() => {});
   }
-  return { collection: "oauthGrants", tokenId: doc.id, email: g.email, tokenName: g.clientName ?? "" };
+  return { collection: "oauthGrants", tokenId: doc.id, email: g.email, tokenName: g.clientName ?? "", canRead: String(g.scope ?? "").split(" ").includes(READ_SCOPE) };
 }
 
 export type RateResult = { ok: true } | { ok: false; reason: string };

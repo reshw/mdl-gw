@@ -10,6 +10,8 @@ import { sha256 } from "@/lib/hash";
 // 이 컬렉션들은 Firestore 보안 규칙에 열려 있지 않다(Admin SDK 전용).
 
 export const SCOPE = "mail";
+/** 받은편지함 읽기·검색·답장. 동의 화면에서 사용자가 따로 체크해야 붙는다. */
+export const READ_SCOPE = "mail.read";
 export const ACCESS_TTL_SEC = 60 * 60; // 1시간
 export const REFRESH_TTL_SEC = 90 * 24 * 60 * 60; // 90일(갱신할 때마다 다시 90일)
 const CODE_TTL_SEC = 5 * 60;
@@ -55,7 +57,7 @@ export function resourceMetadata(origin: string) {
   return {
     resource: `${origin}/mcp`,
     authorization_servers: [origin],
-    scopes_supported: [SCOPE],
+    scopes_supported: [SCOPE, READ_SCOPE],
     bearer_methods_supported: ["header"],
     resource_name: "Mailer",
   };
@@ -68,7 +70,7 @@ export function authServerMetadata(origin: string) {
     token_endpoint: `${origin}/api/oauth/token`,
     registration_endpoint: `${origin}/api/oauth/register`,
     revocation_endpoint: `${origin}/api/oauth/revoke`,
-    scopes_supported: [SCOPE],
+    scopes_supported: [SCOPE, READ_SCOPE],
     response_types_supported: ["code"],
     response_modes_supported: ["query"],
     grant_types_supported: ["authorization_code", "refresh_token"],
@@ -231,13 +233,13 @@ export async function revokeByToken(token: string): Promise<void> {
   }
 }
 
-export interface GrantInfo { id: string; clientName: string; createdAt: string; lastUsedAt: string | null }
+export interface GrantInfo { id: string; clientName: string; createdAt: string; lastUsedAt: string | null; canRead: boolean }
 
 export async function listGrants(email: string): Promise<GrantInfo[]> {
   const snap = await adminDb.collection("oauthGrants").where("email", "==", email).get();
   return snap.docs
     .filter((d) => !d.data().revokedAt && Date.now() < (d.data().refreshExpiresAt ?? 0))
-    .map((d) => ({ id: d.id, clientName: d.data().clientName ?? "", createdAt: d.data().createdAt ?? "", lastUsedAt: d.data().lastUsedAt ?? null }))
+    .map((d) => ({ id: d.id, clientName: d.data().clientName ?? "", createdAt: d.data().createdAt ?? "", lastUsedAt: d.data().lastUsedAt ?? null, canRead: String(d.data().scope ?? "").split(" ").includes(READ_SCOPE) }))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 

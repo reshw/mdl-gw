@@ -9,8 +9,8 @@ import { auth } from "@/lib/firebase";
 // 기본은 OAuth: Claude에 주소만 넣으면 이 서버 로그인·동의 화면을 거쳐 자동 연결된다.
 // 개인 토큰은 헤더를 직접 넣는 도구용 예비 수단(고급)이다. 토큰 원문은 발급 직후 한 번만 보인다.
 
-interface TokenInfo { id: string; name: string; prefix: string; createdAt: string; lastUsedAt: string | null }
-interface GrantInfo { id: string; clientName: string; createdAt: string; lastUsedAt: string | null }
+interface TokenInfo { id: string; name: string; prefix: string; createdAt: string; lastUsedAt: string | null; canRead?: boolean }
+interface GrantInfo { id: string; clientName: string; createdAt: string; lastUsedAt: string | null; canRead?: boolean }
 interface Overview {
   tokens: TokenInfo[];
   grants: GrantInfo[];
@@ -63,6 +63,7 @@ export default function ConnectorSettings() {
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
   const [fresh, setFresh] = useState<string | null>(null); // 방금 발급한 원문 토큰
   const [advanced, setAdvanced] = useState(false);
+  const [tokenRead, setTokenRead] = useState(false);
 
   async function reload() {
     try { setOv(await api("GET")); } catch (e) { setMsg({ text: e instanceof Error ? e.message : String(e), ok: false }); }
@@ -72,7 +73,7 @@ export default function ConnectorSettings() {
   async function handleCreate() {
     setBusy(true); setMsg(null);
     try {
-      const d = await api("POST", "", { name });
+      const d = await api("POST", "", { name, canRead: tokenRead });
       setFresh(d.token); setName("");
       await reload();
     } catch (e) { setMsg({ text: e instanceof Error ? e.message : String(e), ok: false }); }
@@ -90,8 +91,8 @@ export default function ConnectorSettings() {
   const url = ov?.url ?? "";
   const cmd = `claude mcp add --transport http mailer ${url} --header "Authorization: Bearer ${fresh ?? "<발급받은 토큰>"}"`;
   const connections = [
-    ...(ov?.grants ?? []).map((g) => ({ kind: "grant" as const, id: g.id, label: g.clientName || "Claude", sub: `로그인으로 연결 · ${fmt(g.createdAt)}`, last: g.lastUsedAt })),
-    ...(ov?.tokens ?? []).map((t) => ({ kind: "token" as const, id: t.id, label: t.name, sub: `개인 토큰 ${t.prefix}…`, last: t.lastUsedAt })),
+    ...(ov?.grants ?? []).map((g) => ({ kind: "grant" as const, id: g.id, label: g.clientName || "Claude", sub: `로그인으로 연결 · ${fmt(g.createdAt)}`, last: g.lastUsedAt, canRead: !!g.canRead })),
+    ...(ov?.tokens ?? []).map((t) => ({ kind: "token" as const, id: t.id, label: t.name, sub: `개인 토큰 ${t.prefix}…`, last: t.lastUsedAt, canRead: !!t.canRead })),
   ];
 
   return (
@@ -102,7 +103,8 @@ export default function ConnectorSettings() {
         <h2 className="text-sm font-medium text-zinc-900 mb-1">Claude에 연결하기</h2>
         <p className="text-xs text-zinc-400 mb-4">
           연결하면 Claude 대화창에서 &ldquo;○○에게 메일 보내줘&rdquo;라고 말해 <b className="text-zinc-600">{ov?.email ?? "내 주소"}</b>로 메일을 보내거나
-          임시보관함에 저장할 수 있습니다. 받은편지함은 읽지 못하고, 분당 {ov?.limits.perMinute ?? 10}통 · 하루 수신자 {ov?.limits.recipientsPerDay ?? 200}명까지로 제한됩니다.
+          임시보관함에 저장할 수 있습니다. 연결할 때 <b className="text-zinc-600">받은편지함 읽기</b>를 체크하면 &ldquo;오늘 온 메일 정리해줘&rdquo;, &ldquo;○○ 메일에 답장해줘&rdquo;도 됩니다.
+          메일 삭제는 할 수 없고, 발송은 분당 {ov?.limits.perMinute ?? 10}통 · 하루 수신자 {ov?.limits.recipientsPerDay ?? 200}명까지로 제한됩니다.
         </p>
         <ol className="flex flex-col gap-3 mb-4">
           <li className={STEP}><span className={NUM}>1</span><span>Claude(웹·데스크톱 앱) → <b className="font-medium">설정 → 커넥터 → 커스텀 커넥터 추가</b></span></li>
@@ -128,7 +130,12 @@ export default function ConnectorSettings() {
             {connections.map((c) => (
               <li key={c.kind + c.id} className="flex items-center gap-3 py-2">
                 <div className="flex-1 min-w-0">
-                  <div className="text-sm text-zinc-800 truncate">{c.label}</div>
+                  <div className="text-sm text-zinc-800 truncate flex items-center gap-1.5">
+                    {c.label}
+                    <span className={`text-[10px] rounded px-1 ${c.canRead ? "bg-blue-50 text-blue-700" : "bg-zinc-100 text-zinc-500"}`}>
+                      {c.canRead ? "보내기 · 읽기" : "보내기 전용"}
+                    </span>
+                  </div>
                   <div className="text-[11px] text-zinc-400">{c.sub} · 마지막 사용 {fmt(c.last)}</div>
                 </div>
                 <button onClick={() => handleRevoke(c.kind, c.id, c.label)} disabled={busy} className="text-zinc-400 hover:text-red-500 disabled:opacity-50" title="연결 끊기">
@@ -170,6 +177,10 @@ export default function ConnectorSettings() {
                 발급
               </button>
             </div>
+            <label className="flex items-center gap-2 mt-2 text-xs text-zinc-600">
+              <input type="checkbox" checked={tokenRead} onChange={(e) => setTokenRead(e.target.checked)} />
+              받은편지함 읽기 · 검색 · 답장도 허용
+            </label>
             {fresh && (
               <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3">
                 <p className="text-xs text-amber-800 mb-2 font-medium">지금 복사해 두세요. 이 창을 벗어나면 다시 볼 수 없습니다.</p>

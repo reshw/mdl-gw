@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { adminAuth } from "@/lib/firebase-admin";
-import { getClient, issueCode, originOf, redirectMatches, SCOPE } from "@/lib/oauth";
+import { getClient, issueCode, originOf, READ_SCOPE, redirectMatches, SCOPE } from "@/lib/oauth";
 
 // 동의 화면(/oauth/authorize)의 백엔드.
 // GET  — 화면에 보여 줄 클라이언트 정보 확인(이름, 돌아갈 곳). 잘못된 요청이면 리다이렉트 없이 오류.
@@ -38,7 +38,7 @@ export async function GET(req: NextRequest) {
   const v = await validate(req, q);
   if ("error" in v) return NextResponse.json({ error: v.error }, { status: 400 });
   if ("redirectError" in v) return NextResponse.json({ redirect: v.redirectError });
-  return NextResponse.json({ clientName: v.client.clientName, redirectHost: new URL(v.redirectUri).host });
+  return NextResponse.json({ clientName: v.client.clientName, redirectHost: new URL(v.redirectUri).host, readAvailable: !USE_SMTP });
 }
 
 export async function POST(req: NextRequest) {
@@ -68,7 +68,8 @@ export async function POST(req: NextRequest) {
     clientId: v.client.clientId,
     redirectUri: v.redirectUri,
     codeChallenge: v.challenge,
-    scope: SCOPE,
+    // 읽기 권한은 동의 화면에서 사용자가 체크했을 때만. SMTP 테넌트는 받은편지함이 개인 DB라 제공하지 않는다.
+    scope: body.allowRead === "1" && !USE_SMTP ? `${SCOPE} ${READ_SCOPE}` : SCOPE,
     resource: v.resource,
   });
   return NextResponse.json({ redirect: v.back({ code }) });

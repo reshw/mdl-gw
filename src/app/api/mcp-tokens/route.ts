@@ -37,11 +37,11 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const email = await currentEmail(req);
   if (!email) return NextResponse.json({ error: "인증 필요" }, { status: 401 });
-  const { name } = await req.json().catch(() => ({}));
+  const { name, canRead } = await req.json().catch(() => ({}));
   const label = typeof name === "string" ? name.trim().slice(0, 60) : "";
   if (!label) return NextResponse.json({ error: "토큰 이름을 입력해주세요. (예: 내 노트북 Claude Code)" }, { status: 400 });
   try {
-    const { token, info } = await createToken(email, label);
+    const { token, info } = await createToken(email, label, canRead === true && process.env.MAIL_TRANSPORT !== "smtp");
     return NextResponse.json({ token, info, url: connectorUrl(req) });
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
