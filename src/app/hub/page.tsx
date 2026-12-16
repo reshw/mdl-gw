@@ -198,10 +198,22 @@ export default function HubPage() {
                   <a href={s.webmail} target={s.own ? undefined : "_blank"} rel="noreferrer" className="hover:text-zinc-900">웹메일</a>
                   {s.acc && <button onClick={() => { if (confirm(`${s.email} 계정을 통합 메일함에서 뺄까요? (메일은 지워지지 않습니다)`)) removeAccount(s.acc!).then(() => setAccounts(loadAccounts())); }} className="hover:text-red-600">빼기</button>}
                 </div>
-                {boxes[s.key]?.error && <div className="px-3 pb-2 text-[11px] text-red-600">{boxes[s.key]!.error}</div>}
-                {s.acc && needLogin.has(s.acc.email) && (
-                  <button onClick={() => setRelog({ acc: s.acc!, password: "", err: "" })} className="px-3 pb-2 text-[11px] text-blue-600 underline">다시 로그인</button>
-                )}
+                {(() => {
+                  const b = boxes[s.key];
+                  const expired = !!s.acc && needLogin.has(s.acc.email);
+                  const [dot, label] = expired ? ["#dc2626", "로그인 만료"]
+                    : b?.error ? ["#dc2626", "오류"]
+                    : !b?.loaded ? ["#d97706", "연결 중…"]
+                    : ["#16a34a", `연결됨 · ${b.mails.length}통`];
+                  return (
+                    <div className="px-3 pb-2 -mt-1 flex items-center gap-1.5 text-[11px] text-zinc-500">
+                      <span className="w-1.5 h-1.5 rounded-full" style={{ background: dot }} />
+                      <span>{label}</span>
+                      {expired && s.acc && <button onClick={() => setRelog({ acc: s.acc!, password: "", err: "" })} className="text-blue-600 underline">다시 로그인</button>}
+                      {b?.error && !expired && <span className="text-red-600 truncate" title={b.error}>{b.error}</span>}
+                    </div>
+                  );
+                })()}
               </div>
             ))}
           </div>
