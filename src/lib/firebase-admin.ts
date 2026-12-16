@@ -19,11 +19,16 @@ if (!getApps().length) {
     });
   } else {
     // 로컬 개발: JSON 파일 직접 읽기
-    const keyPath = join(process.cwd(), "../mailer-worker/emailer-71608-firebase-adminsdk-fbsvc-b3eb7c9edf.json");
-    credential = cert(JSON.parse(readFileSync(keyPath, "utf-8")));
+    // 파일도 없으면(통합 메일함 전용 배포처럼 서버 쪽 Firebase 가 필요 없는 곳) 자격증명 없이 띄운다 — 빌드는 통과하고, 실제로 admin 을 쓰는 API 만 호출 시점에 실패한다.
+    try {
+      const keyPath = join(process.cwd(), "../mailer-worker/emailer-71608-firebase-adminsdk-fbsvc-b3eb7c9edf.json");
+      credential = cert(JSON.parse(readFileSync(keyPath, "utf-8")));
+    } catch {
+      credential = undefined;
+    }
   }
 
-  initializeApp({ credential });
+  initializeApp(credential ? { credential } : { projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID });
 }
 
 export const adminAuth = getAuth();
