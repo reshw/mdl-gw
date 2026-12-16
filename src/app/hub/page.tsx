@@ -8,6 +8,7 @@ import type { Firestore } from "firebase/firestore";
 import {
   HubAccount, loadAccounts, addAccount, relogin, removeAccount, accountClients,
   subscribeInbox, setRead, trash,
+  lockEnabled, lockIdleMin, setLockPassword, setLockIdle, checkLockPassword, clearLock, allLogout,
 } from "@/lib/hub";
 
 // 통합 메일함 — 여러 계정(gw 테넌트 + xc 외부 메일)의 받은편지함을 한 화면에 모은다.
@@ -58,6 +59,22 @@ export default function HubPage() {
   const [busy, setBusy] = useState(false);
   const [relog, setRelog] = useState<{ acc: HubAccount; password: string; err: string } | null>(null);
   const loadedRef = useRef(false);
+  // 잠금: 암호를 정해 둔 브라우저는 열 때마다 잠긴 상태로 시작하고, 입력이 없으면 다시 잠긴다.
+  const [locked, setLocked] = useState<boolean | null>(null); // null = 아직 확인 전
+  const [lockPass, setLockPass] = useState("");
+  const [lockErr, setLockErr] = useState("");
+  const [menu, setMenu] = useState(false);
+  const [pwForm, setPwForm] = useState<{ pass: string; idle: number; err: string } | null>(null);
+  useEffect(() => { setLocked(lockEnabled()); }, []);
+  useEffect(() => {
+    if (locked !== false || !lockEnabled()) return;
+    let t: ReturnType<typeof setTimeout>;
+    const arm = () => { clearTimeout(t); t = setTimeout(() => setLocked(true), lockIdleMin() * 60_000); };
+    const evs = ["mousemove", "keydown", "click", "scroll", "touchstart"] as const;
+    evs.forEach((e) => window.addEventListener(e, arm, { passive: true }));
+    arm();
+    return () => { clearTimeout(t); evs.forEach((e) => window.removeEventListener(e, arm)); };
+  }, [locked, pwForm]);
 
   useEffect(() => {
     if (loadedRef.current) return;
@@ -83,6 +100,7 @@ export default function HubPage() {
   useEffect(() => {
     let cancelled = false;
     const unsubs: (() => void)[] = [];
+    if (locked !== false) { setBoxes({}); setSelected(null); return; } // 잠겨 있는 동안은 구독도 끊고 내용도 비운다
     const setBox = (key: string, patch: Partial<BoxState>) =>
       setBoxes((b) => ({ ...b, [key]: { ...({ mails: [], loaded: false } as BoxState), ...b[key], ...patch } }));
 
@@ -111,7 +129,7 @@ export default function HubPage() {
 
     return () => { cancelled = true; unsubs.forEach((u) => u()); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sourceKeys]);
+  }, [sourceKeys, locked]);
 
   const colorOf = (key: string) => COLORS[Math.max(0, sources.findIndex((s) => s.key === key)) % COLORS.length];
   const dbOf = (key: string): Firestore | null => {
@@ -176,6 +194,27 @@ export default function HubPage() {
 
   const bodyHtml = sel ? (sel.mail.html || `<pre style="font-family:inherit;white-space:pre-wrap">${(sel.mail.text ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]!))}</pre>`) : "";
 
+  async function unlock(e: React.FormEvent) {
+    e.preventDefault();
+    if (await checkLockPassword(lockPass)) { setLocked(false); setLockPass(""); setLockErr(""); }
+    else setLockErr("암호가 맞지 않습니다.");
+  }
+
+  if (locked !== false) {
+    if (locked === null) return <div className="h-screen bg-zinc-50" />;
+    return (
+      <div className="h-screen flex items-center justify-center bg-zinc-50">
+        <form onSubmit={unlock} className="bg-white rounded-2xl p-6 w-80 space-y-3 shadow-xl">
+          <h1 className="font-semibold">통합 메일함 잠김</h1>
+          <input type="password" autoFocus value={lockPass} onChange={(e) => setLockPass(e.target.value)} placeholder="암호" className="w-full border border-zinc-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-zinc-400" />
+          {lockErr && <p className="text-xs text-red-600">{lockErr}</p>}
+          <button className="w-full text-sm py-2 rounded-lg bg-zinc-900 text-white">열기</button>
+          <button type="button" onClick={() => { if (confirm("이 브라우저의 모든 계정 로그인을 지우고 잠금도 해제합니다. 메일은 지워지지 않습니다.")) allLogout().then(() => { setAccounts([]); setLocked(false); }); }} className="w-full text-[11px] text-zinc-400 hover:text-red-600">암호를 잊었어요 — 전부 로그아웃</button>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className="h-screen flex bg-zinc-50 text-zinc-900">
       {/* 계정 사이드바 */}
@@ -218,7 +257,16 @@ export default function HubPage() {
             ))}
           </div>
         </nav>
-        <div className="p-3 border-t border-zinc-200">
+        <div className="p-3 border-t border-zinc-200 space-y-2 relative">
+          {menu && (
+            <div className="absolute bottom-full left-3 right-3 mb-1 bg-white border border-zinc-200 rounded-xl shadow-lg text-sm overflow-hidden">
+              {lockEnabled() && <button onClick={() => { setMenu(false); setLocked(true); }} className="w-full text-left px-3 py-2 hover:bg-zinc-50">지금 잠금</button>}
+              <button onClick={() => { setMenu(false); setPwForm({ pass: "", idle: lockIdleMin(), err: "" }); }} className="w-full text-left px-3 py-2 hover:bg-zinc-50">{lockEnabled() ? "암호·자동 잠금 설정" : "잠금 암호 설정"}</button>
+              {lockEnabled() && <button onClick={() => { clearLock(); setMenu(false); }} className="w-full text-left px-3 py-2 hover:bg-zinc-50">잠금 끄기</button>}
+              <button onClick={() => { setMenu(false); if (confirm("이 브라우저에서 통합 메일함의 모든 계정을 로그아웃합니다. 메일은 지워지지 않습니다.")) allLogout().then(() => setAccounts([])); }} className="w-full text-left px-3 py-2 text-red-600 hover:bg-red-50">모든 계정 로그아웃</button>
+            </div>
+          )}
+          <button onClick={() => setMenu((v) => !v)} className="w-full rounded-lg border border-zinc-200 text-sm py-2 text-zinc-600">{lockEnabled() ? "🔒 보안" : "🔓 보안 설정"}</button>
           <button onClick={() => setShowAdd(true)} className="w-full rounded-lg bg-zinc-900 text-white text-sm py-2">+ 계정 추가</button>
         </div>
       </aside>
@@ -301,6 +349,22 @@ export default function HubPage() {
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setShowAdd(false)} className="text-sm px-3 py-2 text-zinc-500">취소</button>
               <button disabled={busy} className="text-sm px-4 py-2 rounded-lg bg-zinc-900 text-white disabled:opacity-50">{busy ? "확인 중…" : "추가"}</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {pwForm && (
+        <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-10" onClick={() => setPwForm(null)}>
+          <form onSubmit={async (e) => { e.preventDefault(); try { if (pwForm.pass) await setLockPassword(pwForm.pass, pwForm.idle); else if (lockEnabled()) setLockIdle(pwForm.idle); else throw new Error("암호를 입력하세요."); setPwForm(null); } catch (err) { setPwForm({ ...pwForm, err: err instanceof Error ? err.message : String(err) }); } }} onClick={(e) => e.stopPropagation()} className="bg-white rounded-2xl p-6 w-96 space-y-3 shadow-xl">
+            <h2 className="font-semibold">잠금 설정</h2>
+            <input type="password" autoFocus value={pwForm.pass} onChange={(e) => setPwForm({ ...pwForm, pass: e.target.value })} placeholder={lockEnabled() ? "새 암호 (바꿀 때만 입력)" : "암호 (4자 이상)"} className="w-full border border-zinc-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-zinc-400" />
+            <label className="flex items-center gap-2 text-sm text-zinc-600">입력이 없으면
+              <input type="number" min={1} max={240} value={pwForm.idle} onChange={(e) => setPwForm({ ...pwForm, idle: Math.max(1, Number(e.target.value) || 10) })} className="w-16 border border-zinc-200 rounded-lg px-2 py-1 text-sm" /> 분 뒤 잠금</label>
+            {pwForm.err && <p className="text-xs text-red-600">{pwForm.err}</p>}
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setPwForm(null)} className="text-sm px-3 py-2 text-zinc-500">취소</button>
+              <button className="text-sm px-4 py-2 rounded-lg bg-zinc-900 text-white">저장</button>
             </div>
           </form>
         </div>

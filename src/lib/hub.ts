@@ -157,3 +157,49 @@ export async function setRead(db: Firestore, mail: Mail, read: boolean): Promise
 export async function trash(db: Firestore, mail: Mail): Promise<void> {
   await updateDoc(doc(db, "mails", mail.id), { trash: true, read: true });
 }
+
+// ── 통합 메일함 잠금 ─────────────────────────────────────────────
+// 화면 앞의 다른 사람을 막는 용도다. 암호는 PBKDF2 해시로만 이 브라우저에 두고, 서버로 보내지 않는다.
+// (브라우저 저장소를 직접 뜯어보는 공격까지는 못 막는다 — 공용 PC 에서는 allLogout 을 쓴다.)
+const LOCK_KEY = "hub.lock.v1";
+interface LockRec { salt: string; hash: string; idleMin: number }
+
+const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
+const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
+async function derive(pass: string, salt: Uint8Array): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: salt as BufferSource, iterations: 200_000, hash: "SHA-256" }, key, 256);
+  return b64(new Uint8Array(bits));
+}
+
+function readLock(): LockRec | null {
+  try { return JSON.parse(localStorage.getItem(LOCK_KEY) ?? "null"); } catch { return null; }
+}
+
+export const lockEnabled = () => readLock() !== null;
+export const lockIdleMin = () => readLock()?.idleMin ?? 10;
+
+export async function setLockPassword(pass: string, idleMin = lockIdleMin()): Promise<void> {
+  if (pass.length < 4) throw new Error("암호는 4자 이상이어야 합니다.");
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  localStorage.setItem(LOCK_KEY, JSON.stringify({ salt: b64(salt), hash: await derive(pass, salt), idleMin }));
+}
+
+export function setLockIdle(idleMin: number) {
+  const r = readLock();
+  if (r) localStorage.setItem(LOCK_KEY, JSON.stringify({ ...r, idleMin }));
+}
+
+export async function checkLockPassword(pass: string): Promise<boolean> {
+  const r = readLock();
+  return !!r && (await derive(pass, unb64(r.salt))) === r.hash;
+}
+
+export function clearLock() { localStorage.removeItem(LOCK_KEY); }
+
+/** 이 브라우저에서 통합 메일함에 붙인 모든 계정을 로그아웃하고 잊는다. */
+export async function allLogout(): Promise<void> {
+  for (const acc of loadAccounts()) await removeAccount(acc);
+  clearLock();
+}
