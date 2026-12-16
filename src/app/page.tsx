@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { signInWithCustomToken } from "firebase/auth";
 import { auth } from "@/lib/firebase";
 import { useRouter } from "next/navigation";
@@ -9,6 +9,10 @@ const USE_SMTP = process.env.NEXT_PUBLIC_MAIL_TRANSPORT === "smtp";
 
 export default function LoginPage() {
   const router = useRouter();
+  // 통합 메일함 전용 배포(mail.scnd.kr)는 테넌트 로그인 화면 대신 통합 메일함이 첫 화면이다.
+  useEffect(() => {
+    if (process.env.NEXT_PUBLIC_HUB_MODE === "1") router.replace("/hub");
+  }, [router]);
   const [id, setId] = useState("");
   const [password, setPassword] = useState("");
   const MAIL_DOMAIN = process.env.NEXT_PUBLIC_MAIL_DOMAIN || "";
