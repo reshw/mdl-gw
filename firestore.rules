@@ -78,6 +78,29 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // 회사 IMAP 중계(SMTP 모드) — 본인 계정만. 결과는 데몬(admin SDK)만 쓴다. docs/imap-bridge.md
+    match /imapRequests/{requestId} {
+      allow read: if request.auth != null
+        && resource.data.account == request.auth.token.mailEmail.lower();
+      allow create: if request.auth != null
+        && request.resource.data.account == request.auth.token.mailEmail.lower()
+        && request.resource.data.status == 'pending';
+    }
+
+    match /imapInbox/{account} {
+      allow read: if request.auth != null
+        && account == request.auth.token.mailEmail.lower();
+      match /chunks/{chunkId} {
+        allow read: if request.auth != null
+          && account == request.auth.token.mailEmail.lower();
+      }
+    }
+
+    match /imapBodies/{mailId} {
+      allow read: if request.auth != null
+        && resource.data.account == request.auth.token.mailEmail.lower();
+    }
+
     // 테넌트 설정 — 본인 문서 읽기만 허용 (daemon_error 등 상태 수신용)
     match /tenants/{email} {
       allow read: if request.auth != null

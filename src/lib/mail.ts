@@ -46,7 +46,9 @@ export interface Mail {
   date: string;
   read: boolean;
   createdAt: string;
-  attachments: { name: string; contentType?: string; size?: number; r2Key?: string; url?: string; large?: boolean; expiresAt?: number; failed?: boolean; skipped?: string }[];
+  /** 회사 IMAP에서 그때그때 가져온 메일(lib/imap-live). Firestore mails 문서가 없으므로 읽기 전용이다. */
+  live?: { uid: number; uidValidity: number; hasAttachments: boolean; bodyLoaded?: boolean; error?: string };
+  attachments: { liveIndex?: number; name: string; contentType?: string; size?: number; r2Key?: string; url?: string; large?: boolean; expiresAt?: number; failed?: boolean; skipped?: string }[];
   failed?: boolean;
   failReason?: string;
   /** 수신 워커: 본문이 커서 R2에 따로 저장된 전체 HTML(있으면 html 대신 이걸 불러온다) */

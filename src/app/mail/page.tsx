@@ -17,6 +17,7 @@ import {
   DEFAULT_PAGE_SIZE,
   type Mail, type Draft, type TrackingStatus, type MailListOpts, type AdvancedSearchOpts,
 } from "@/lib/mail";
+import { useLiveInbox, fetchLiveBody, fetchLiveAttachment } from "@/lib/imap-live";
 import { getPageSize, subscribePageSize } from "@/lib/ui-prefs";
 import AdvancedSearchModal from "@/components/AdvancedSearchModal";
 import MailListSkeleton from "@/components/MailListSkeleton";
@@ -30,6 +31,8 @@ import { addSpamBlock, removeSpamBlock, senderAddress, SPAM_REASON_LABEL } from 
 
 // 작성 에디터(Jodit)는 무겁고 목록 볼 때는 필요 없어서, 작성창을 열 때만 불러온다.
 const ComposeModal = dynamic(() => import("@/components/ComposeModal"), { ssr: false });
+
+const USE_SMTP = process.env.NEXT_PUBLIC_MAIL_TRANSPORT === "smtp";
 
 type Folder = "inbox" | "sent" | "draft" | "spam" | "trash";
 
@@ -104,6 +107,10 @@ export default function MailPage() {
   const [daemonError, setDaemonError] = useState<string | null>(null);
   const [daemonLastSuccess, setDaemonLastSuccess] = useState<string | null>(null);
 
+  // 회사 IMAP 받은편지함 (SMTP 모드 + 중계 데몬이 붙은 계정만)
+  const [daemonSeenAt, setDaemonSeenAt] = useState<string | null>(null);
+  const liveInbox = useLiveInbox(USE_SMTP && dbReady ? mailEmail : null, daemonSeenAt);
+
   // 다운로드 토스트
   const [downloadToast, setDownloadToast] = useState<string | null>(null);
   const downloadToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -137,6 +144,7 @@ export default function MailPage() {
       const data = snap.data();
       setDaemonError(data?.daemon_error ?? null);
       setDaemonLastSuccess(data?.daemon_last_success ?? null);
+      setDaemonSeenAt(data?.daemon_seen_at ?? null);
     });
     return () => unsub();
   }, [mailEmail]);
@@ -182,7 +190,10 @@ export default function MailPage() {
         imapFolder: activeImapFolder,
         labelId: activeLabel,
       };
-      setAdvancedResults(searchMailsAdvanced(allMails, opts, adv));
+      const archived = new Set(allMails.map((m) => m.id));
+      const merged = [...allMails, ...liveInbox.items.filter((m) => !archived.has(m.id))]
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      setAdvancedResults(searchMailsAdvanced(merged, opts, adv));
       setPageIndex(1);
       setShowAdvancedSearch(false);
     } catch (e) {
@@ -291,7 +302,32 @@ export default function MailPage() {
     setSelected(mail);
     setMobilePane("viewer");
     setShowLabelDropdown(false);
+    if (mail.live) {
+      // 읽기 전용 — 읽음 표시를 남기지 않고 본문만 가져온다.
+      try {
+        const full = await fetchLiveBody(mailEmail!, mail);
+        setSelected((prev) => (prev?.id === mail.id ? full : prev));
+      } catch (e) {
+        const error = e instanceof Error ? e.message : String(e);
+        setSelected((prev) => (prev?.id === mail.id ? { ...mail, live: { ...mail.live!, error } } : prev));
+      }
+      return;
+    }
     if (!mail.read) await markAsRead(mail, mailEmail!);
+  }
+
+  async function handleLiveAttachment(mail: Mail, index: number, name: string) {
+    showToast(`${name} 가져오는 중...`);
+    try {
+      const key = await fetchLiveAttachment(mailEmail!, mail, index);
+      const a = document.createElement("a");
+      a.href = `/api/attachment?key=${encodeURIComponent(key)}`;
+      a.download = name;
+      a.click();
+      showToast(`${name} 내려받기를 시작했습니다.`);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : String(e));
+    }
   }
 
   async function handleMarkUnread(mail: Mail) {
@@ -551,7 +587,7 @@ export default function MailPage() {
 
   function selectAll() {
     if (folder === "draft") setCheckedIds(new Set(filteredDrafts.map((d) => d.id)));
-    else setCheckedIds(new Set(displayedMails.map((m) => m.id)));
+    else setCheckedIds(new Set(displayedMails.filter((m) => !m.live).map((m) => m.id)));
   }
 
   async function handleBulkDownload() {
@@ -702,8 +738,14 @@ export default function MailPage() {
 
   const q = searchQuery.trim().toLowerCase();
   const listLoaded = mailsLoaded;
-  const inboxUnread = countInboxUnread(allMails);
-  const imapFolders = listImapFolders(allMails);
+  // 아카이브에 이미 있는 메일은 그쪽을 보여준다.
+  const archivedIds = new Set(liveInbox.items.length > 0 ? allMails.map((m) => m.id) : []);
+  const liveMails = liveInbox.items.filter((m) => !archivedIds.has(m.id));
+  const viewMails = liveMails.length > 0
+    ? [...allMails, ...liveMails].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    : allMails;
+  const inboxUnread = countInboxUnread(viewMails);
+  const imapFolders = listImapFolders(viewMails);
   const trashMails = selectTrash(allMails);
   const spamMails = selectSpam(allMails);
 
@@ -712,7 +754,7 @@ export default function MailPage() {
     ? trashMails
     : folder === "spam"
     ? spamMails
-    : advancedResults ?? selectMails(allMails, {
+    : advancedResults ?? selectMails(viewMails, {
         folder: folder as "inbox" | "sent",
         imapFolder: activeImapFolder,
         labelId: activeLabel,
@@ -1105,6 +1147,18 @@ export default function MailPage() {
           </div>
         )}
 
+        {folder === "inbox" && liveInbox.enabled && (
+          <div className="px-3 py-1.5 border-b border-zinc-100 flex items-center justify-between gap-2 text-xs">
+            <span className={`truncate ${liveInbox.error || !liveInbox.online ? "text-amber-700" : "text-zinc-400"}`}>
+              회사 메일함 · {liveInbox.error ?? (!liveInbox.online ? "회사 PC 응답 없음" : liveInbox.refreshing ? "가져오는 중..." : "연결됨")}
+              {liveInbox.fetchedAt && ` · ${Math.max(0, Math.floor((liveInbox.now - Date.parse(liveInbox.fetchedAt)) / 60_000))}분 전 기준`}
+            </span>
+            <button onClick={liveInbox.refresh} disabled={liveInbox.refreshing} className="shrink-0 text-zinc-400 hover:text-zinc-600 disabled:opacity-40">
+              새로고침
+            </button>
+          </div>
+        )}
+
         <div className="flex-1 overflow-y-auto">
           {folder === "draft" ? (
             !draftsLoaded ? (
@@ -1153,8 +1207,12 @@ export default function MailPage() {
                 .filter(Boolean) as Label[];
               return (
                 <div key={mail.id} className={`flex items-stretch border-b border-zinc-100 hover:bg-zinc-50 group ${selected?.id === mail.id || checkedIds.has(mail.id) ? "bg-zinc-50" : ""}`}>
-                  <div className="flex items-center pl-3 pr-1 cursor-pointer w-8 shrink-0" onClick={(e) => { e.stopPropagation(); toggleCheck(mail.id); }}>
-                    {checkedIds.has(mail.id) ? (
+                  <div className="flex items-center pl-3 pr-1 cursor-pointer w-8 shrink-0" onClick={(e) => { e.stopPropagation(); if (!mail.live) toggleCheck(mail.id); }}>
+                    {mail.live ? (
+                      !mail.read
+                        ? <MailIcon size={15} className="text-teal-400" />
+                        : <MailOpen size={15} className="text-zinc-300" />
+                    ) : checkedIds.has(mail.id) ? (
                       <CheckSquare size={15} className="text-zinc-700" />
                     ) : (
                       <>
@@ -1179,7 +1237,7 @@ export default function MailPage() {
                         <span className="text-xs text-zinc-400">
                           {new Date(mail.createdAt).toLocaleDateString("ko-KR", { month: "short", day: "numeric" })}
                         </span>
-                        {folder !== "trash" && (
+                        {folder !== "trash" && !mail.live && (
                           <span
                             onClick={(e) => handleTrash(mail, e)}
                             className="hidden group-hover:inline text-zinc-300 hover:text-red-400 text-xs px-1"
@@ -1191,6 +1249,7 @@ export default function MailPage() {
                       </div>
                     </div>
                     <div className={`text-sm truncate ${!mail.read ? "font-medium text-zinc-900" : "text-zinc-600"}`}>
+                      {mail.live && <span className="mr-1 text-[10px] text-sky-700 bg-sky-50 rounded px-1 align-middle">회사</span>}
                       {mail.failed && <span className="mr-1">⚠️</span>}
                       {mail.subject}
                     </div>
@@ -1296,7 +1355,20 @@ export default function MailPage() {
             <div className="flex flex-col gap-3 mb-4">
               <h1 className="text-xl font-semibold text-zinc-900 leading-snug">{selected.subject}</h1>
               <div className="flex gap-2 flex-wrap">
-                {folder === "trash" ? (
+                {selected.live ? (
+                  selected.live.bodyLoaded && (
+                    <>
+                      <button onClick={() => handleReply(selected)} className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-600 hover:bg-zinc-50 active:bg-zinc-100">답장</button>
+                      {replyAllTargets(selected).cc.length > 0 && (
+                        <button onClick={() => handleReplyAll(selected)} className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-600 hover:bg-zinc-50 active:bg-zinc-100">전체답장</button>
+                      )}
+                      {/* 첨부는 아직 새 메일로 옮겨 담지 못하므로, 빠진 채 나가지 않게 전달을 숨긴다. */}
+                      {selected.attachments.length === 0 && (
+                        <button onClick={() => handleForward(selected)} className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-600 hover:bg-zinc-50 active:bg-zinc-100">전달</button>
+                      )}
+                    </>
+                  )
+                ) : folder === "trash" ? (
                   <>
                     <button onClick={() => handleRestore(selected)} className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-600 hover:bg-zinc-50 active:bg-zinc-100">복원</button>
                     <button onClick={() => handlePermanentDelete(selected)} className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-500 hover:bg-red-50 active:bg-red-100">영구 삭제</button>
@@ -1546,6 +1618,9 @@ export default function MailPage() {
 
             <div className="border-t border-zinc-200 pt-6">
               {(() => {
+                if (selected.live && !selected.live.bodyLoaded) return (
+                  <p className="text-sm text-zinc-400">{selected.live.error ?? "회사 메일함에서 본문을 가져오는 중..."}</p>
+                );
                 if (!selected.htmlR2Key) return null;
                 if (bigBody?.id !== selected.id) return <p className="text-sm text-zinc-400">본문을 불러오는 중...</p>;
                 if (bigBody.error) return (
@@ -1591,6 +1666,20 @@ export default function MailPage() {
                     : att.r2Key
                       ? `/api/attachment?key=${encodeURIComponent(att.r2Key)}`
                       : undefined;
+                  if (att.liveIndex !== undefined) return (
+                    <button
+                      key={i}
+                      onClick={() => handleLiveAttachment(selected, att.liveIndex!, att.name)}
+                      className="flex items-center gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-xs text-zinc-700 hover:bg-zinc-50"
+                    >
+                      <span>{att.name}</span>
+                      {att.size != null && (
+                        <span className="text-zinc-400">
+                          {att.size >= 1024 * 1024 ? `${(att.size / 1024 / 1024).toFixed(1)}MB` : `${(att.size / 1024).toFixed(0)}KB`}
+                        </span>
+                      )}
+                    </button>
+                  );
                   if (!href) return (
                     <span
                       key={i}
