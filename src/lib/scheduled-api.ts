@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { adminAuth } from "@/lib/firebase-admin";
 import { ScheduleError } from "@/lib/scheduled-mail";
-import { UploadError, createUpload } from "@/lib/uploads";
-import { s3Put } from "@/lib/attachment-storage";
+import { UploadError, storeUpload } from "@/lib/uploads";
 
 // /api/scheduled 라우트들의 공통 부분: 인증, 오류 응답, 예전 방식(base64) 첨부 저장.
 
@@ -43,9 +42,7 @@ export async function readScheduleBody(req: NextRequest, owner: string) {
   const ids: string[] = Array.isArray(body.attachmentIds) ? [...body.attachmentIds] : [];
   for (const a of Array.isArray(body.attachments) ? body.attachments : []) {
     const bytes = Buffer.from(String(a?.content ?? ""), "base64");
-    const u = await createUpload(owner.toLowerCase(), String(a?.filename ?? "attachment"), bytes.length, "application/octet-stream");
-    await s3Put(u.key, bytes, "application/octet-stream");
-    ids.push(u.uploadId);
+    ids.push(await storeUpload(owner.toLowerCase(), String(a?.filename ?? "attachment"), bytes, "application/octet-stream"));
   }
   return { ...body, attachmentIds: ids };
 }

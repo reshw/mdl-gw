@@ -35,6 +35,10 @@ export interface ScheduledDoc {
   bcc: string[];
   subject: string;
   html: string;
+  /** 대체 본문(커넥터 예약만). 웹 작성 창은 html만 보낸다. */
+  text?: string;
+  /** 예약을 만든 경로(예: "claude-mcp"). 없으면 웹 작성 창. */
+  source?: string;
   attachments: ScheduledAttachment[];
   sendAt: number;
   dueAt: number | null;
@@ -55,7 +59,7 @@ export class ScheduleError extends Error {
 
 export interface ScheduleInput {
   to?: unknown; cc?: unknown; bcc?: unknown; subject?: unknown; html?: unknown;
-  sendAt?: unknown; attachmentIds?: unknown;
+  sendAt?: unknown; attachmentIds?: unknown; text?: unknown;
 }
 
 const col = () => adminDb.collection(COLLECTION);
@@ -71,20 +75,21 @@ function parseInput(owner: string, input: ScheduleInput) {
   if (!to.length || !subject) throw new ScheduleError("받는 사람과 제목을 입력해주세요.");
   const bad = [...to, ...cc, ...bcc].find((r) => !/^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/.test(bareAddress(r)));
   if (bad) throw new ScheduleError(`올바르지 않은 주소: ${bad}`);
-  if (Buffer.byteLength(html) > MAX_BODY_BYTES) throw new ScheduleError("본문이 너무 커서 예약할 수 없습니다. 본문에 붙여넣은 이미지를 첨부파일로 바꿔주세요.");
+  const text = typeof input.text === "string" ? input.text : "";
+  if (Buffer.byteLength(html) + Buffer.byteLength(text) > MAX_BODY_BYTES) throw new ScheduleError("본문이 너무 커서 예약할 수 없습니다. 본문에 붙여넣은 이미지를 첨부파일로 바꿔주세요.");
   const sendAt = Number(input.sendAt);
   if (!Number.isFinite(sendAt) || sendAt <= Date.now()) throw new ScheduleError("예약 시각은 지금보다 뒤여야 합니다.");
   if (sendAt > Date.now() + MAX_AHEAD_MS) throw new ScheduleError("예약은 90일 이내로만 할 수 있습니다.");
   const attachmentIds = strings(input.attachmentIds);
   if (attachmentIds.length > 30) throw new ScheduleError("첨부는 30개까지 예약할 수 있습니다.");
-  return { to, cc, bcc, subject, html, sendAt, attachmentIds };
+  return { to, cc, bcc, subject, html, ...(text ? { text } : {}), sendAt, attachmentIds };
 }
 
-export async function createScheduled(owner: string, fromName: string, baseUrl: string, input: ScheduleInput): Promise<string> {
+export async function createScheduled(owner: string, fromName: string, baseUrl: string, input: ScheduleInput, source?: string): Promise<string> {
   const { attachmentIds, ...fields } = parseInput(owner, input);
   const attachments = await holdUploads(owner.toLowerCase(), attachmentIds, fields.sendAt + UPLOAD_KEEP_MS);
   const now = new Date().toISOString();
-  const doc: ScheduledDoc = { owner, fromName, baseUrl, ...fields, attachments, dueAt: fields.sendAt, status: "pending", createdAt: now, updatedAt: now };
+  const doc: ScheduledDoc = { owner, fromName, baseUrl, ...fields, ...(source ? { source } : {}), attachments, dueAt: fields.sendAt, status: "pending", createdAt: now, updatedAt: now };
   const ref = await col().add(doc);
   return ref.id;
 }
@@ -112,6 +117,7 @@ export async function updateScheduled(owner: string, id: string, fromName: strin
     if (!EDITABLE.includes(d.status)) throw new ScheduleError(BUSY_MESSAGE, 409);
     const next: ScheduledDoc = {
       owner, fromName, baseUrl, ...fields, attachments,
+      ...(d.source ? { source: d.source } : {}),
       dueAt: fields.sendAt, status: "pending",
       createdAt: d.createdAt, updatedAt: new Date().toISOString(),
     };
@@ -176,6 +182,7 @@ async function recordSent(id: string, d: ScheduledDoc) {
       ...s.links.map((l) => ({ name: l.name, size: l.size, url: l.url, large: true, expiresAt: l.expiresAt })),
     ],
     ...(s.trackId ? { trackId: s.trackId } : {}),
+    ...(d.source ? { source: d.source } : {}),
   });
   await col().doc(id).delete();
 }
@@ -226,8 +233,8 @@ export async function dispatchScheduled(id: string, opts: { force?: boolean; own
     const ids = d.attachments.map((a) => a.id);
     if (ids.length) prepared = await prepareAttachments(d.owner.toLowerCase(), ids, d.baseUrl);
     result = await sendMailCore(
-      { fromEmail: d.owner, fromName: d.fromName, baseUrl: d.baseUrl, source: "scheduled" },
-      { to: d.to, cc: d.cc, bcc: d.bcc, subject: d.subject, text: "", html: d.html, attachments: prepared.attachments, links: prepared.links }
+      { fromEmail: d.owner, fromName: d.fromName, baseUrl: d.baseUrl, source: d.source ?? "scheduled" },
+      { to: d.to, cc: d.cc, bcc: d.bcc, subject: d.subject, text: d.text ?? "", html: d.html, attachments: prepared.attachments, links: prepared.links }
     );
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
@@ -250,7 +257,7 @@ export async function dispatchScheduled(id: string, opts: { force?: boolean; own
     };
     const status: ScheduledStatus = result.queueId ? "queued" : "sent";
     // 본문을 두 벌 두면 문서 상한을 넘을 수 있어 원래 html은 비운다.
-    await ref.update({ status, sent, html: "", ...(result.queueId ? { queueId: result.queueId } : {}) });
+    await ref.update({ status, sent, html: "", text: "", ...(result.queueId ? { queueId: result.queueId } : {}) });
     await expireUploadsSoon(prepared.inlineIds);
     if (status === "sent") await recordSent(id, { ...d, status, sent });
   } catch (e) {
@@ -265,7 +272,7 @@ async function settleQueued(id: string, d: ScheduledDoc) {
   // 문서가 없으면 데몬이 처리하고 치운 것으로 본다.
   if (q?.status === "failed") {
     // 본문은 sent에 옮겨 뒀으므로 되돌려 놓아야 수정·재발송할 수 있다.
-    await col().doc(id).update({ html: d.sent?.html ?? "" });
+    await col().doc(id).update({ html: d.sent?.html ?? "", text: d.sent?.text ?? "" });
     await markFailed(id, d, String(q.error ?? "회사 PC에서 SMTP 발송에 실패했습니다."));
   } else if (!q || q.status === "sent") {
     await col().doc(id).update({ status: "sent" });

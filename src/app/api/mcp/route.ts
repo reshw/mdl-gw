@@ -4,7 +4,8 @@ import { authenticateToken, consumeSendQuota, LIMIT_PER_MINUTE, LIMIT_RECIPIENTS
 import { bareAddress, sendMailCore, type SendAttachment } from "@/lib/send-mail";
 import { CORS_HEADERS, originOf } from "@/lib/oauth";
 import { attachmentViews, getOwnedMail, mailBodyText, searchMails, setRead, type ReadFolder } from "@/lib/mail-read";
-import { BIGFILE_TTL_DAYS, createUpload, formatBytes, INLINE_LIMIT_BYTES, markInlineUploadsUsed, MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL, prepareAttachments, UploadError, type PreparedAttachments } from "@/lib/uploads";
+import { cancelScheduled, createScheduled, listScheduled, ScheduleError } from "@/lib/scheduled-mail";
+import { BIGFILE_TTL_DAYS, createUpload, storeUpload, formatBytes, INLINE_LIMIT_BYTES, markInlineUploadsUsed, MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL, prepareAttachments, UploadError, type PreparedAttachments } from "@/lib/uploads";
 
 // Mailer 원격 MCP 서버 (Streamable HTTP, 무상태 JSON 응답).
 // 주소: https://<게이트웨이>/mcp (/api/mcp 도 같음)
@@ -38,11 +39,16 @@ const RECIPIENT_PROPS = {
   html: { type: "string", description: "본문(HTML). 주면 text 대신 사용되고, text는 대체 본문이 된다." },
 };
 
+const SEND_AT_PROP = {
+  type: "string",
+  description: "예약 발송 시각(ISO 8601, 예: 2026-01-05T09:00:00+09:00). 시간대를 생략하면 한국 시간. 주면 지금 보내지 않고 그 시각에 발송한다. 90일 이내.",
+};
+
 const SEND_TOOLS = [
   {
     name: "send_mail",
     description:
-      "메일을 즉시 발송한다. 보내는 사람은 이 커넥터를 발급받은 본인 주소로 고정이다. " +
+      "메일을 발송한다(send_at을 주면 예약 발송, 아니면 즉시). 보내는 사람은 이 커넥터를 발급받은 본인 주소로 고정이다. " +
       "받는 사람이 같은 도메인 내부 주소면 상대 받은편지함에 바로 저장되고 푸시가 간다. 외부 주소면 SMTP/Resend로 나간다. " +
       "발송은 되돌릴 수 없으니 사용자가 내용·수신자를 확인했을 때만 호출하고, 확신이 없으면 create_draft를 쓴다.",
     inputSchema: {
@@ -69,10 +75,27 @@ const SEND_TOOLS = [
           maxItems: 10,
           description: `create_upload로 올린 파일의 upload_id 목록. 합계 ${INLINE_LIMIT_BYTES / 1024 / 1024}MB까지는 일반 첨부, 넘으면 큰 파일부터 ${BIGFILE_TTL_DAYS}일짜리 대용량 다운로드 링크로 바뀐다.`,
         },
+        send_at: SEND_AT_PROP,
       },
       required: ["to", "subject"],
     },
     annotations: { title: "메일 보내기", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  {
+    name: "list_scheduled",
+    description: "아직 발송되지 않은 예약 메일(발송 실패 포함)을 본다. 받은편지함 읽기 권한이 없는 연결에는 커넥터로 예약한 것만 보인다.",
+    inputSchema: { type: "object", properties: {} },
+    annotations: { title: "예약 메일 보기", readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: "cancel_scheduled",
+    description: "예약 메일을 취소한다. 작성한 내용은 삭제된다. 내용이나 시각을 바꾸려면 취소한 뒤 다시 예약한다.",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string", description: "list_scheduled 결과나 예약 응답의 id" } },
+      required: ["id"],
+    },
+    annotations: { title: "예약 취소", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   {
     name: "create_draft",
@@ -153,7 +176,7 @@ const READ_TOOLS = [
   {
     name: "reply_mail",
     description:
-      "받은 메일에 답장한다(원문 인용 포함, 제목에 Re:). 즉시 발송되므로 send_mail과 같이 사용자에게 내용을 확인받은 뒤 호출한다. " +
+      "받은 메일에 답장한다(원문 인용 포함, 제목에 Re:). send_at이 없으면 즉시 발송되므로 send_mail과 같이 사용자에게 내용을 확인받은 뒤 호출한다. " +
       "받는 사람은 원래 메일의 Reply-To 또는 보낸 사람이고, reply_all이면 원래 받는사람·참조도 포함한다(본인 제외).",
     inputSchema: {
       type: "object",
@@ -164,6 +187,7 @@ const READ_TOOLS = [
         reply_all: { type: "boolean", description: "전체 답장. 기본 false" },
         cc: { type: "array", items: { type: "string" }, description: "추가 참조" },
         attachment_ids: { type: "array", items: { type: "string" }, maxItems: 10, description: "create_upload로 올린 파일" },
+        send_at: SEND_AT_PROP,
       },
       required: ["id"],
     },
@@ -289,6 +313,8 @@ async function sendMail(p: McpPrincipal, args: Record<string, unknown>, baseUrl:
   const inline = parseAttachments(args.attachments);
   const uploadIds = args.attachment_ids === undefined ? [] : strList(args.attachment_ids, "attachment_ids");
   if (uploadIds.length > 10) throw new ToolError("attachment_ids는 최대 10개입니다.");
+  const sendAt = parseSendAt(args.send_at);
+  if (sendAt !== null) return scheduleMail(p, { ...rcpt, ...content }, sendAt, inline, uploadIds, baseUrl);
   let uploaded: PreparedAttachments = { attachments: [], links: [], inlineIds: [] };
   try {
     if (uploadIds.length) uploaded = await prepareAttachments(p.email, uploadIds, baseUrl);
@@ -351,6 +377,84 @@ async function sendMail(p: McpPrincipal, args: Record<string, unknown>, baseUrl:
       large_attachments: uploaded.links.map((l) => ({ name: l.name, size: l.size, url: l.url, expires_at: new Date(l.expiresAt).toISOString() })),
     }
   );
+}
+
+/** send_at → ms. 없으면 null(즉시 발송). 시간대가 없으면 한국 시간으로 읽는다. */
+function parseSendAt(v: unknown): number | null {
+  if (v === undefined || v === null || v === "") return null;
+  const m = typeof v === "string" ? v.trim().match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(Z|[+-]\d{2}:?\d{2})?$/) : null;
+  const t = m ? Date.parse(`${m[1]}T${m[2]}${m[3] ?? "+09:00"}`) : NaN;
+  if (Number.isNaN(t)) throw new ToolError("send_at은 2026-01-05T09:00:00+09:00 형식이어야 합니다.");
+  // 지난 시각을 즉시 발송으로 바꾸지 않는다 — 날짜를 잘못 잡은 경우가 대부분이다.
+  if (t <= Date.now()) throw new ToolError(`send_at이 이미 지난 시각입니다: ${kst(new Date(t).toISOString())}. 지금은 ${kst(new Date().toISOString())}입니다.`);
+  return t;
+}
+
+function asToolError(e: unknown): never {
+  if (e instanceof ScheduleError || e instanceof UploadError) throw new ToolError(e.message);
+  throw e;
+}
+
+async function scheduleMail(
+  p: McpPrincipal,
+  mail: { to: string[]; cc: string[]; bcc: string[]; uniqueRecipients: number; subject: string; text: string; html: string },
+  sendAt: number,
+  inline: SendAttachment[],
+  uploadIds: string[],
+  baseUrl: string
+) {
+  // 발송 상한은 예약하는 시점에 차감한다.
+  const quota = await consumeSendQuota(p, mail.uniqueRecipients);
+  if (!quota.ok) throw new ToolError(quota.reason);
+
+  let id: string;
+  try {
+    const ids = [...uploadIds];
+    for (const a of inline) {
+      ids.push(await storeUpload(p.email.toLowerCase(), a.filename!, Buffer.from(a.content!, "base64"), a.content_type!));
+    }
+    id = await createScheduled(
+      p.email, await displayName(p.email), baseUrl,
+      { to: mail.to, cc: mail.cc, bcc: mail.bcc, subject: mail.subject, text: mail.text, html: mail.html, sendAt, attachmentIds: ids },
+      SOURCE
+    );
+  } catch (e) {
+    asToolError(e);
+  }
+  const when = kst(new Date(sendAt).toISOString());
+  return toolResult(
+    `예약 완료: ${when}에 발송합니다(1분 안팎 차이 가능). 아직 보내지 않았습니다.\nid: ${id}\n받는 사람: ${mail.to.join(", ")}\n제목: ${mail.subject}\n` +
+      `취소는 cancel_scheduled, 수정은 Mailer 앱의 예약 메일함에서 할 수 있습니다.`,
+    { ok: true, scheduled: true, id, send_at: new Date(sendAt).toISOString() }
+  );
+}
+
+/** 보내기 전용 연결은 커넥터로 만든 예약만 다룬다 — 웹에서 쓴 메일까지 보여주지 않는다. */
+async function visibleScheduled(p: McpPrincipal) {
+  const all = await listScheduled(p.email);
+  return all.filter((i) => i.status !== "sent" && ((p.canRead && !USE_SMTP) || i.source === SOURCE));
+}
+
+const SCHEDULED_STATUS = { pending: "예약됨", sending: "발송 중", queued: "회사 PC 발송 대기", sent: "발송됨", failed: "발송 실패" } as const;
+
+async function listScheduledTool(p: McpPrincipal) {
+  const items = (await visibleScheduled(p)).map((i) => ({
+    id: i.id, status: i.status, send_at: new Date(i.sendAt).toISOString(), to: i.to, cc: i.cc, bcc: i.bcc,
+    subject: i.subject, attachments: i.attachments.map((a) => a.name), ...(i.error ? { error: i.error } : {}),
+  }));
+  const lines = items.map(
+    (i) => `- [${i.id}] ${SCHEDULED_STATUS[i.status]} | ${kst(i.send_at)} | → ${i.to.join(", ")} | ${i.subject}${i.error ? ` | 사유: ${i.error}` : ""}`
+  );
+  return toolResult(items.length ? `예약 메일 ${items.length}통:\n${lines.join("\n")}` : "예약한 메일이 없습니다.", { items });
+}
+
+async function cancelScheduledTool(p: McpPrincipal, args: Record<string, unknown>) {
+  const id = str(args.id);
+  const item = (await visibleScheduled(p)).find((i) => i.id === id);
+  if (!item) throw new ToolError("예약 메일을 찾을 수 없습니다. 이미 발송됐거나 취소됐을 수 있습니다(list_scheduled로 확인).");
+  if (item.status !== "pending" && item.status !== "failed") throw new ToolError("이미 발송이 시작돼 취소할 수 없습니다.");
+  await cancelScheduled(p.email, id).catch(asToolError);
+  return toolResult(`예약을 취소했습니다: "${item.subject}" (${kst(new Date(item.sendAt).toISOString())} 예정이었음)`, { ok: true, id });
 }
 
 async function createDraft(p: McpPrincipal, args: Record<string, unknown>) {
@@ -549,6 +653,7 @@ async function replyMailTool(p: McpPrincipal, args: Record<string, unknown>, bas
       text: (userText || "") + quoteText,
       html: (userHtml || textToHtml(userText)) + quoteHtml,
       ...(args.attachment_ids !== undefined ? { attachment_ids: args.attachment_ids } : {}),
+      ...(args.send_at !== undefined ? { send_at: args.send_at } : {}),
     },
     baseUrl
   );
@@ -578,6 +683,8 @@ async function callTool(p: McpPrincipal, name: string, args: Record<string, unkn
     switch (name) {
       case "send_mail": return await sendMail(p, args, baseUrl);
       case "create_draft": return await createDraft(p, args);
+      case "list_scheduled": return await listScheduledTool(p);
+      case "cancel_scheduled": return await cancelScheduledTool(p, args);
       case "get_mail_status": return await getMailStatus(p, args);
       case "create_upload": return await createUploadTool(p, args);
       case "whoami": return whoami(p);

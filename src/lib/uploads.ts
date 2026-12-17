@@ -1,6 +1,6 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/lib/firebase-admin";
-import { s3Get } from "@/lib/attachment-storage";
+import { s3Get, s3Put } from "@/lib/attachment-storage";
 import { presignUrl, s3Delete, s3Head } from "@/lib/presign";
 import type { LinkAttachment, SendAttachment } from "@/lib/send-mail";
 
@@ -55,6 +55,13 @@ export async function createUpload(owner: string, filename: string, size: number
     deletedAt: null,
   });
   return { uploadId: ref.id, key, putUrl: await presignUrl("PUT", key, PUT_TTL_SEC), expiresIn: PUT_TTL_SEC, filename: name };
+}
+
+/** 요청 본문으로 받은 작은 파일(base64 첨부)을 업로드로 저장한다. 예약 발송은 ID만 보관하기 때문이다. */
+export async function storeUpload(owner: string, filename: string, bytes: Uint8Array, contentType: string): Promise<string> {
+  const u = await createUpload(owner, filename, bytes.length, contentType);
+  await s3Put(u.key, bytes, contentType);
+  return u.uploadId;
 }
 
 interface UploadMeta { id: string; key: string; filename: string; contentType: string; size: number }
