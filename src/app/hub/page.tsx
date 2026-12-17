@@ -219,7 +219,7 @@ export default function HubPage() {
     <div className="h-screen flex bg-zinc-50 text-zinc-900">
       {/* 계정 사이드바 */}
       <aside className="w-64 shrink-0 border-r border-zinc-200 bg-white flex flex-col">
-        <div className="px-4 py-4 text-sm font-semibold">통합 메일함</div>
+        <div className="flex items-center gap-2 px-4 py-4 text-sm font-semibold"><img src="/logo.png" alt="" className="w-6 h-6 shrink-0" />통합 메일함</div>
         <nav className="flex-1 overflow-y-auto px-2 text-sm">
           <button onClick={() => setScope("all")} className={`w-full flex items-center justify-between px-3 py-2 rounded-lg ${scope === "all" ? "bg-zinc-100 font-medium" : "hover:bg-zinc-50"}`}>
             <span>모든 받은편지함</span>

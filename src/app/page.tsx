@@ -64,6 +64,7 @@ export default function LoginPage() {
         onAnimationEnd={(e) => { if (e.target === e.currentTarget) setShake(false); }}
         className={`w-full max-w-sm bg-white rounded-2xl shadow-sm border border-zinc-200 p-8 relative ${shake ? "login-deny" : ""}`}
       >
+        <img src="/logo.png" alt="" className="w-16 h-16 mb-4" />
         <h1 className="text-xl font-semibold text-zinc-900 mb-6">
           {process.env.NEXT_PUBLIC_APP_NAME ?? (USE_SMTP ? "메일" : `${MAIL_DOMAIN || "mdl.kr"} 메일`)}
         </h1>
