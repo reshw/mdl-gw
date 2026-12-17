@@ -175,9 +175,32 @@ export async function sendMailCore(ctx: SendContext, input: SendInput): Promise<
         : `noreply@${MAIL_DOMAIN}`;
 
     const sentAt = new Date().toISOString();
+    // 받는사람·참조를 합쳐 중복 제거한다(순수 주소 기준). 앞 목록에 나온 주소는 뒤 목록에서 빠진다.
+    const seen = new Set<string>();
+    const unique = (list: string[]) =>
+      list.map((r) => r.trim()).filter((r) => {
+        const key = bareAddress(r).toLowerCase();
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    const groupTo = unique(toL);
+    const groupCc = unique(ccList);
+    const groupBcc = unique(bccList);
+    // 여럿이 함께 받고 그중 외부 주소가 있으면 Resend 한 번의 요청에 to/cc/bcc를 그대로 싣는다.
+    // Resend는 headers에 직접 적은 To/Cc를 반영하지 않아, 수신자별로 쪼개 보내면 받은 사람에게
+    // 참조가 보이지 않고 전체답장에서도 빠진다. (50은 Resend의 필드당 상한)
+    const groupSend =
+      !USE_SMTP &&
+      seen.size > 1 &&
+      [...seen].some((a) => !a.endsWith(`@${MAIL_DOMAIN.toLowerCase()}`)) &&
+      [groupTo, groupCc, groupBcc].every((l) => l.length <= 50) &&
+      groupTo.length > 0;
+
     // 열람 추적 id는 메일당 하나뿐이다. 누가 열었는지는 픽셀 URL에 실린 주소로 구분하므로
     // 수신자별 id를 만들어 미리 등록해 둘 필요가 없다 — 문서는 열람이 일어날 때 생긴다.
-    const trackId = crypto.randomUUID();
+    // 한 번에 보내는 경우는 사본이 하나라 누가 열었는지 구분할 수 없다. 추적하지 않는다(빈 id).
+    const trackId = groupSend ? "" : crypto.randomUUID();
     // 수신자별 발송 실패를 모았다가 마지막에 한 번에 보고한다. 첫 실패로 중단하면
     // 나머지 수신자에게 보낼 기회를 잃는다.
     const sendFailures: string[] = [];
@@ -247,11 +270,6 @@ export async function sendMailCore(ctx: SendContext, input: SendInput): Promise<
       const pixel = (addr: string) =>
         `<img src="${baseUrl}/api/track?id=${trackId}&addr=${encodeURIComponent(addr)}" width="1" height="1" style="display:none;border:0;" alt="" />`;
 
-      // 사본을 쪼개 보낸다는 사실이 수신자에게 드러나면 안 된다. 실제 배달 주소와 무관하게
-      // 편지에 보이는 받는사람/참조는 항상 원본 그대로 유지한다.
-      const visibleHeaders: Record<string, string> = { To: toStr };
-      if (ccStr) visibleHeaders.Cc = ccStr;
-
       const resendAttachments = (attachments ?? []).map((a) => ({
         filename: a.filename,
         content: a.content ? Buffer.from(a.content, "base64") : undefined,
@@ -292,7 +310,6 @@ export async function sendMailCore(ctx: SendContext, input: SendInput): Promise<
         const { error: sendError } = await resend!.emails.send({
           from,
           to: [recipient],
-          headers: visibleHeaders,
           subject,
           text: text ?? "",
           html: (html ?? text ?? "") + pixel(recipient),
@@ -309,8 +326,26 @@ export async function sendMailCore(ctx: SendContext, input: SendInput): Promise<
       // 발송 요청에 얹어 보냈는데, 그러면 받는사람이 전부 내부 주소일 때 외부 발송 자체가
       // 일어나지 않아 외부 참조자에게 메일이 아예 가지 않았다. 반대로 외부 받는사람이 여럿이면
       // 그 수만큼 참조자에게 중복 발송됐다. 수신자 단위로 한 번씩 돌면 양쪽 다 사라진다.
+      if (groupSend) {
+        // 내부 주소도 여기 포함한다. 수신 워커가 일반 수신 메일로 저장하므로 직접 넣지 않는다.
+        const { error: sendError } = await resend!.emails.send({
+          from,
+          to: groupTo,
+          ...(groupCc.length ? { cc: groupCc } : {}),
+          ...(groupBcc.length ? { bcc: groupBcc } : {}),
+          subject,
+          text: text ?? "",
+          html: html ?? text ?? "",
+          attachments: resendAttachments,
+        });
+        if (sendError) sendFailures.push(sendError.message ?? String(sendError));
+        for (const r of [...groupTo, ...groupCc, ...groupBcc]) {
+          delivered_.push({ recipient: bareAddress(r), via: "external" });
+        }
+      }
+
       const delivered = new Set<string>();
-      for (const raw of [...toL, ...ccList, ...bccList]) {
+      for (const raw of groupSend ? [] : [...toL, ...ccList, ...bccList]) {
         const recipient = raw.trim();
         if (!recipient) continue;
         // 같은 사람이 받는사람엔 이름과 함께, 참조엔 주소만으로 적힐 수 있다. 중복 판정도

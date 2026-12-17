@@ -345,7 +345,7 @@ async function sendMail(p: McpPrincipal, args: Record<string, unknown>, baseUrl:
   const linkLines = uploaded.links.map((l) => `  - ${l.name} (${formatBytes(l.size)}): ${l.url}`);
   const linkNote = linkLines.length ? `\n대용량 첨부 ${linkLines.length}개는 ${BIGFILE_TTL_DAYS}일짜리 다운로드 링크로 보냈습니다:\n${linkLines.join("\n")}` : "";
   return toolResult(
-    `발송 완료: ${p.email} → ${result.delivered.length}명${note}\n${lines.join("\n")}${linkNote}\ntrackId: ${result.sentMail.trackId}`,
+    `발송 완료: ${p.email} → ${result.delivered.length}명${note}\n${lines.join("\n")}${linkNote}${result.sentMail.trackId ? `\ntrackId: ${result.sentMail.trackId}` : ""}`,
     {
       ok: true, from: p.email, trackId: result.sentMail.trackId, mailId: sentMailId, recipients: result.delivered,
       large_attachments: uploaded.links.map((l) => ({ name: l.name, size: l.size, url: l.url, expires_at: new Date(l.expiresAt).toISOString() })),
