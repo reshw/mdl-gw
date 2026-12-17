@@ -372,8 +372,12 @@ export async function saveSentMail(data: {
   failed?: boolean;
   failReason?: string;
   trackId?: string;
+  /** 예약 발송 기록: 같은 id로 여러 번 써도 한 건이 되게 문서 id와 발송 시각을 지정한다. */
+  id?: string;
+  sentAt?: string;
 }) {
-  await addDoc(collection(getPersonalDb(), "mails"), {
+  const sentAt = data.sentAt ?? new Date().toISOString();
+  const payload = {
     to: data.to,
     ...(data.cc ? { cc: data.cc } : {}),
     ...(data.bcc ? { bcc: data.bcc } : {}),
@@ -381,15 +385,17 @@ export async function saveSentMail(data: {
     subject: data.subject,
     text: data.text,
     html: data.html,
-    date: new Date().toISOString(),
+    date: sentAt,
     read: true,
     type: "sent",
     attachments: [
       ...data.attachmentNames.filter((n) => !data.links?.some((l) => l.name === n)).map((name) => ({ name })),
       ...(data.links ?? []).map((l) => ({ name: l.name, size: l.size, url: l.url, large: true, expiresAt: l.expiresAt })),
     ],
-    createdAt: new Date().toISOString(),
+    createdAt: sentAt,
     ...(data.failed ? { failed: true, failReason: data.failReason ?? "" } : {}),
     ...(data.trackId ? { trackId: data.trackId } : {}),
-  });
+  };
+  if (data.id) await setDoc(doc(getPersonalDb(), "mails", data.id), { id: data.id, ...payload });
+  else await addDoc(collection(getPersonalDb(), "mails"), payload);
 }

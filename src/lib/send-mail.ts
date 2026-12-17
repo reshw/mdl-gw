@@ -99,7 +99,7 @@ export interface SentMail {
 export interface Delivery { recipient: string; via: "internal" | "external" | "queue" }
 
 export type SendResult =
-  | { ok: true; sentMail: SentMail; delivered: Delivery[] }
+  | { ok: true; sentMail: SentMail; delivered: Delivery[]; /** SMTP 모드: mailQueue 문서 id */ queueId?: string }
   | { ok: false; status: number; error: string };
 
 async function uploadAttachmentsForRecipient(
@@ -205,6 +205,7 @@ export async function sendMailCore(ctx: SendContext, input: SendInput): Promise<
     // 나머지 수신자에게 보낼 기회를 잃는다.
     const sendFailures: string[] = [];
     const delivered_: Delivery[] = [];
+    let queueId: string | undefined;
 
     if (USE_SMTP) {
       // ── SMTP 모드: 발송 큐에 저장 (사내 에이전트가 처리) ──────
@@ -238,7 +239,7 @@ export async function sendMailCore(ctx: SendContext, input: SendInput): Promise<
           )
         : [];
 
-      await adminDb.collection("mailQueue").add({
+      const queued = await adminDb.collection("mailQueue").add({
         from,
         fromEmail,
         to: toStr,
@@ -261,6 +262,7 @@ export async function sendMailCore(ctx: SendContext, input: SendInput): Promise<
         createdAt: sentAt,
         ...(ctx.source ? { source: ctx.source } : {}),
       });
+      queueId = queued.id;
       for (const r of [...toL, ...ccList, ...bccList]) {
         if (r.trim()) delivered_.push({ recipient: bareAddress(r), via: "queue" });
       }
@@ -373,6 +375,7 @@ export async function sendMailCore(ctx: SendContext, input: SendInput): Promise<
     return {
       ok: true,
       delivered: delivered_,
+      ...(queueId ? { queueId } : {}),
       sentMail: {
         to: toStr,
         ...(ccStr ? { cc: ccStr } : {}),

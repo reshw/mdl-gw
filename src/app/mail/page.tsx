@@ -21,6 +21,8 @@ import { useLiveInbox, fetchLiveBody, fetchLiveAttachment } from "@/lib/imap-liv
 import { getPageSize, subscribePageSize } from "@/lib/ui-prefs";
 import AdvancedSearchModal from "@/components/AdvancedSearchModal";
 import MailListSkeleton from "@/components/MailListSkeleton";
+import ScheduledList from "@/components/ScheduledList";
+import { formatSendAt, useScheduledMails, type ScheduledItem } from "@/lib/scheduled";
 import {
   subscribeLabels, createLabel, updateLabel, deleteLabel, addLabelToMail, removeLabelFromMail,
   LABEL_COLORS, resolveLabelColor, type Label,
@@ -34,7 +36,7 @@ const ComposeModal = dynamic(() => import("@/components/ComposeModal"), { ssr: f
 
 const USE_SMTP = process.env.NEXT_PUBLIC_MAIL_TRANSPORT === "smtp";
 
-type Folder = "inbox" | "sent" | "draft" | "spam" | "trash";
+type Folder = "inbox" | "sent" | "draft" | "scheduled" | "spam" | "trash";
 
 export default function MailPage() {
   const { user, loading, mailEmail, isAdmin, dbReady } = useAuth();
@@ -118,6 +120,9 @@ export default function MailPage() {
   // 모바일 상태
   const [mobilePane, setMobilePane] = useState<"list" | "viewer">("list");
   const [showMobileSidebar, setShowMobileSidebar] = useState(false);
+  const scheduled = useScheduledMails(mailEmail, dbReady);
+  const [editingScheduled, setEditingScheduled] = useState<ScheduledItem | undefined>(undefined);
+  const scheduledFailed = scheduled.items.filter((i) => i.status === "failed").length;
 
   // 리사이저
   const [listWidth, setListWidth] = useState(320);
@@ -364,6 +369,15 @@ export default function MailPage() {
     setComposing(false);
     setEditingDraft(undefined);
     setComposeInit(undefined);
+    setEditingScheduled(undefined);
+    scheduled.refresh();
+  }
+
+  function openScheduled(item: ScheduledItem) {
+    setEditingDraft(undefined);
+    setComposeInit(undefined);
+    setEditingScheduled(item);
+    setComposing(true);
   }
 
   // 답장 수신자. Reply-To가 있으면 발신자 주소보다 우선한다(공유 메일함·담당자 창구 대응).
@@ -706,7 +720,7 @@ export default function MailPage() {
     } else {
       setActiveLabel(labelId);
       setActiveImapFolder(null);
-      if (folder === "draft" || folder === "trash" || folder === "spam") setFolder("inbox");
+      if (folder === "draft" || folder === "scheduled" || folder === "trash" || folder === "spam") setFolder("inbox");
       setSelected(null);
       setCheckedIds(new Set());
     }
@@ -720,7 +734,7 @@ export default function MailPage() {
     } else {
       setActiveImapFolder(folderName);
       setActiveLabel(null);
-      if (folder === "draft" || folder === "trash" || folder === "spam") setFolder("inbox");
+      if (folder === "draft" || folder === "scheduled" || folder === "trash" || folder === "spam") setFolder("inbox");
       setSelected(null);
       setCheckedIds(new Set());
     }
@@ -732,6 +746,7 @@ export default function MailPage() {
     inbox: "받은편지함",
     sent: "보낸편지함",
     draft: "임시보관함",
+    scheduled: "예약 메일함",
     spam: "스팸함",
     trash: "휴지통",
   };
@@ -826,7 +841,7 @@ export default function MailPage() {
         <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 mb-4"><img src="/logo.png" alt="" className="w-6 h-6 shrink-0" />{process.env.NEXT_PUBLIC_APP_NAME ?? `${process.env.NEXT_PUBLIC_MAIL_DOMAIN ?? "mdl.kr"} 메일`}</div>
 
         {/* 폴더 목록 */}
-        {(["inbox", "sent", "draft", "spam", "trash"] as Folder[]).map((f) => (
+        {(["inbox", "sent", "draft", "scheduled", "spam", "trash"] as Folder[]).map((f) => (
           <button
             key={f}
             onClick={() => { setFolder(f); setActiveLabel(null); setActiveImapFolder(null); setMobilePane("list"); setTimeout(() => setShowMobileSidebar(false), 150); }}
@@ -841,6 +856,11 @@ export default function MailPage() {
             {f === "draft" && drafts.length > 0 && (
               <span className="ml-2 text-xs bg-zinc-400 text-white rounded-full px-1.5 py-0.5">
                 {drafts.length}
+              </span>
+            )}
+            {f === "scheduled" && scheduled.items.length > 0 && (
+              <span className={`ml-2 text-xs text-white rounded-full px-1.5 py-0.5 ${scheduledFailed ? "bg-red-500" : "bg-zinc-400"}`}>
+                {scheduled.items.length}
               </span>
             )}
             {f === "spam" && spamMails.length > 0 && (
@@ -1098,7 +1118,7 @@ export default function MailPage() {
                 )}
               </div>
             )}
-            {folder !== "draft" && (
+            {folder !== "draft" && folder !== "scheduled" && (
               <div className="relative shrink-0" ref={filterDropdownRef}>
                 <button
                   onClick={() => setShowFilterDropdown((v) => !v)}
@@ -1159,8 +1179,19 @@ export default function MailPage() {
           </div>
         )}
 
+        {scheduledFailed > 0 && folder !== "scheduled" && (
+          <button
+            onClick={() => { setFolder("scheduled"); setActiveLabel(null); setActiveImapFolder(null); }}
+            className="px-3 py-2 border-b border-red-100 bg-red-50 text-left text-xs text-red-700"
+          >
+            예약 발송에 실패한 메일이 {scheduledFailed}통 있습니다. 확인하기 ›
+          </button>
+        )}
+
         <div className="flex-1 overflow-y-auto">
-          {folder === "draft" ? (
+          {folder === "scheduled" ? (
+            <ScheduledList items={scheduled.items} loaded={scheduled.loaded} error={scheduled.error} onEdit={openScheduled} onChanged={scheduled.refresh} />
+          ) : folder === "draft" ? (
             !draftsLoaded ? (
               <MailListSkeleton rows={4} label="임시보관함을 불러오는 중" />
             ) : filteredDrafts.length === 0 ? (
@@ -1197,7 +1228,7 @@ export default function MailPage() {
             <MailListSkeleton label={`${folderLabel[folder]}을 불러오는 중`} />
           ) : displayedMails.length === 0 ? (
             <div className="flex items-center justify-center h-32 text-sm text-zinc-400">
-              {advancedResults !== null ? "상세검색 결과가 없습니다." : q ? "검색 결과가 없습니다." : activeLabel ? "이 라벨의 메일이 없습니다." : { inbox: "받은 메일이 없습니다.", sent: "보낸 메일이 없습니다.", trash: "휴지통이 비어있습니다.", spam: "스팸함이 비어있습니다.", draft: "" }[folder]}
+              {advancedResults !== null ? "상세검색 결과가 없습니다." : q ? "검색 결과가 없습니다." : activeLabel ? "이 라벨의 메일이 없습니다." : { inbox: "받은 메일이 없습니다.", sent: "보낸 메일이 없습니다.", trash: "휴지통이 비어있습니다.", spam: "스팸함이 비어있습니다.", draft: "", scheduled: "" }[folder]}
             </div>
           ) : (
             <>
@@ -1349,7 +1380,7 @@ export default function MailPage() {
             ← 목록
           </button>
         </div>
-        {selected && folder !== "draft" ? (
+        {selected && folder !== "draft" && folder !== "scheduled" ? (
           <div className="flex flex-col flex-1 min-h-0">
           <div className="flex-1 overflow-y-auto p-4 lg:p-8 min-h-0">
             <div className="flex flex-col gap-3 mb-4">
@@ -1722,12 +1753,21 @@ export default function MailPage() {
           </div>
         ) : (
           <div className="flex-1 flex items-center justify-center text-sm text-zinc-400">
-            {folder === "draft" ? "임시저장된 메일을 클릭해 이어 작성하세요." : "메일을 선택하세요."}
+            {folder === "draft" ? "임시저장된 메일을 클릭해 이어 작성하세요." : folder === "scheduled" ? "예약한 메일을 클릭하면 내용을 확인하고 고칠 수 있습니다." : "메일을 선택하세요."}
           </div>
         )}
       </main>
 
-      {composing && <ComposeModal onClose={handleComposeClose} draft={editingDraft} init={composeInit} mailEmail={mailEmail} />}
+      {composing && (
+        <ComposeModal
+          onClose={handleComposeClose}
+          draft={editingDraft}
+          init={composeInit}
+          mailEmail={mailEmail}
+          scheduled={editingScheduled}
+          onScheduled={(at) => showToast(`${formatSendAt(at)}에 발송하도록 예약했습니다.`)}
+        />
+      )}
 
       {/* 라벨 ··· 컨텍스트 메뉴 (fixed — 사이드바 overflow 탈출) */}
       {labelMenuId && labelMenuPos && (() => {

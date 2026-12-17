@@ -145,6 +145,37 @@ export async function markInlineUploadsUsed(ids: string[]) {
   ).catch(() => {});
 }
 
+// ── 예약 발송용 보관 ─────────────────────────────────────────
+
+/** 예약 메일의 첨부를 until까지 지우지 않게 잡아 둔다. */
+export async function holdUploads(owner: string, ids: string[], until: number) {
+  const metas = await loadUploads(owner, ids);
+  for (const m of metas) {
+    const ref = adminDb.collection("uploads").doc(m.id);
+    const cur = (await ref.get()).data()?.expiresAt ?? 0;
+    await ref.update({ expiresAt: Math.max(cur, until) });
+  }
+  return metas.map((m) => ({ id: m.id, name: m.filename, size: m.size }));
+}
+
+/** 예약에서 빠진 첨부를 평소의 "안 쓴 업로드" 만료로 되돌린다. 이미 발송에 쓰인 것은 링크가 살아 있어야 하므로 둔다. */
+export async function releaseUploads(ids: string[]) {
+  await Promise.all(
+    ids.map(async (id) => {
+      const ref = adminDb.collection("uploads").doc(id);
+      const u = (await ref.get()).data();
+      if (u && !u.usedAt && !u.deletedAt) await ref.update({ expiresAt: Date.now() + UNUSED_TTL_MS });
+    })
+  ).catch(() => {});
+}
+
+/** 직접 첨부로 발송을 마친 업로드는 메일에 복사됐으므로 곧 지운다. */
+export async function expireUploadsSoon(ids: string[]) {
+  await Promise.all(
+    ids.map((id) => adminDb.collection("uploads").doc(id).update({ expiresAt: Date.now() + USED_INLINE_TTL_MS }))
+  ).catch(() => {});
+}
+
 // ── 공개 다운로드 ───────────────────────────────────────────
 
 export interface BigFileView { name: string; size: number; contentType: string; expiresAt: number; expired: boolean; daysLeft: number; owner: string }

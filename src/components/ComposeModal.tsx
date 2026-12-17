@@ -7,6 +7,7 @@ import RichEditor from "@/components/RichEditor";
 import EmailChipInput from "@/components/EmailChipInput";
 import { saveSentMail, saveDraft, deleteDraft, type Draft } from "@/lib/mail";
 import { getSignature } from "@/lib/settings";
+import { formatSendAt, scheduledFetch, toLocalInput, type ScheduledItem } from "@/lib/scheduled";
 import { getPersonalContacts, getGlobalContacts, getMdlMembers, type Contact } from "@/lib/contacts";
 
 // ── 첨부 업로드 ──────────────────────────────────────────────
@@ -79,6 +80,18 @@ interface Props {
   draft?: Draft;
   init?: ComposeInit;
   mailEmail?: string | null;
+  /** 예약 메일 수정 */
+  scheduled?: ScheduledItem;
+  /** 예약을 만들거나 고친 뒤 */
+  onScheduled?: (sendAt: number) => void;
+}
+
+// 다음 오전 9시 / 오후 1시 (오늘 이미 지났으면 내일)
+function nextAt(hour: number): number {
+  const d = new Date();
+  d.setHours(hour, 0, 0, 0);
+  if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
+  return d.getTime();
 }
 
 // 임시저장은 주소를 쉼표 문자열로 보관한다. 값이 없으면 undefined를 돌려줘 init 폴백이 살도록.
@@ -88,17 +101,22 @@ function splitAddrs(raw?: string): string[] | undefined {
   return list.length > 0 ? list : undefined;
 }
 
-export default function ComposeModal({ onClose, draft, init, mailEmail }: Props) {
+export default function ComposeModal({ onClose, draft, init, mailEmail, scheduled, onScheduled }: Props) {
   const [to, setTo] = useState<string[]>(
-    draft?.to ? draft.to.split(",").map((s) => s.trim()).filter(Boolean)
+    scheduled ? scheduled.to
+    : draft?.to ? draft.to.split(",").map((s) => s.trim()).filter(Boolean)
     : init?.to ?? []
   );
-  const [cc, setCc] = useState<string[]>(splitAddrs(draft?.cc) ?? init?.cc ?? []);
-  const [bcc, setBcc] = useState<string[]>(splitAddrs(draft?.bcc) ?? []);
-  const [showCc, setShowCc] = useState((splitAddrs(draft?.cc) ?? init?.cc ?? []).length > 0);
-  const [showBcc, setShowBcc] = useState((splitAddrs(draft?.bcc) ?? []).length > 0);
-  const [subject, setSubject] = useState(draft?.subject ?? init?.subject ?? "");
-  const [html, setHtml] = useState(draft?.html ?? init?.html ?? "");
+  const [cc, setCc] = useState<string[]>(scheduled?.cc ?? splitAddrs(draft?.cc) ?? init?.cc ?? []);
+  const [bcc, setBcc] = useState<string[]>(scheduled?.bcc ?? splitAddrs(draft?.bcc) ?? []);
+  const [showCc, setShowCc] = useState((scheduled?.cc ?? splitAddrs(draft?.cc) ?? init?.cc ?? []).length > 0);
+  const [showBcc, setShowBcc] = useState((scheduled?.bcc ?? splitAddrs(draft?.bcc) ?? []).length > 0);
+  const [subject, setSubject] = useState(scheduled?.subject ?? draft?.subject ?? init?.subject ?? "");
+  const [html, setHtml] = useState(scheduled?.html ?? draft?.html ?? init?.html ?? "");
+  // 예약 수정 때 이미 올려 둔 첨부
+  const [heldFiles, setHeldFiles] = useState(scheduled?.attachments ?? []);
+  const [showSchedule, setShowSchedule] = useState(!!scheduled);
+  const [sendAt, setSendAt] = useState(() => toLocalInput(scheduled && scheduled.sendAt > Date.now() ? scheduled.sendAt : nextAt(9)));
   const [files, setFiles] = useState<File[]>([]);
   const [fetchingAttachments, setFetchingAttachments] = useState(false);
   const [missingAttachmentNames, setMissingAttachmentNames] = useState<string[]>([]);
@@ -132,7 +150,7 @@ export default function ComposeModal({ onClose, draft, init, mailEmail }: Props)
 
   // 서명 자동 삽입 (임시저장 불러오기는 제외)
   useEffect(() => {
-    if (draft) return;
+    if (draft || scheduled) return;
     if (!mailEmail) return;
     getSignature().then((sig) => {
       if (!sig) return;
@@ -207,7 +225,8 @@ export default function ComposeModal({ onClose, draft, init, mailEmail }: Props)
   }, [to, cc, bcc, subject, html]);
 
   async function handleSaveDraft() {
-    if (!mailEmail) return;
+    // 예약 메일을 고치는 중에는 임시보관함에 사본을 만들지 않는다.
+    if (!mailEmail || scheduled) return;
     setSaving(true);
     try {
       const id = await saveDraft({
@@ -227,32 +246,65 @@ export default function ComposeModal({ onClose, draft, init, mailEmail }: Props)
     }
   }
 
-  async function handleSend() {
-    if (to.length === 0 || !subject) { setError("받는 사람과 제목을 입력해주세요."); return; }
-
+  function validate(): boolean {
+    if (to.length === 0 || !subject) { setError("받는 사람과 제목을 입력해주세요."); return false; }
     const tooBig = files.find((f) => f.size > MAX_FILE_BYTES);
-    if (tooBig) { setError(`${tooBig.name}: 파일당 최대 5GB까지 보낼 수 있습니다.`); return; }
+    if (tooBig) { setError(`${tooBig.name}: 파일당 최대 5GB까지 보낼 수 있습니다.`); return false; }
+    return true;
+  }
+
+  // 첨부는 스토리지에 직접 올리고 ID만 보낸다(서버 요청 본문 상한 회피).
+  // 직접 업로드가 막힌 환경(스토리지 CORS 미설정 등)이면 작은 첨부에 한해 예전 방식으로 보낸다.
+  async function uploadFiles(token: string) {
+    let attachmentIds: string[] = [];
+    let attachments: { filename: string; content: string }[] = [];
+    if (files.length) {
+      try {
+        attachmentIds = await uploadAll(token, files, setUploadPct);
+      } catch (e) {
+        const total = files.reduce((sum, f) => sum + f.size, 0);
+        if (!(e instanceof DirectUploadBlocked) || total > LEGACY_LIMIT_BYTES) throw e;
+        attachments = await Promise.all(files.map(async (file) => ({ filename: file.name, content: await toBase64(file) })));
+      } finally {
+        setUploadPct(null);
+      }
+    }
+    return { attachmentIds, attachments };
+  }
+
+  async function handleSchedule() {
+    if (!validate()) return;
+    const at = new Date(sendAt).getTime();
+    if (!(at > Date.now())) { setError("예약 시각은 지금보다 뒤여야 합니다."); return; }
 
     setError("");
     setLoading(true);
     try {
       const token = await getIdToken(auth.currentUser!);
+      const { attachmentIds, attachments } = await uploadFiles(token);
+      await scheduledFetch(scheduled ? `/${scheduled.id}` : "", scheduled ? "PUT" : "POST", {
+        to, cc, bcc, subject, html, sendAt: at,
+        attachmentIds: [...heldFiles.map((a) => a.id), ...attachmentIds],
+        ...(attachments.length ? { attachments } : {}),
+      });
+      if (draftIdRef.current) await deleteDraft(draftIdRef.current);
+      onScheduled?.(at);
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "예약 중 오류가 발생했습니다.");
+    } finally {
+      setLoading(false);
+    }
+  }
 
-      // 첨부는 스토리지에 직접 올리고 ID만 보낸다(서버 요청 본문 상한 회피).
-      // 직접 업로드가 막힌 환경(스토리지 CORS 미설정 등)이면 작은 첨부에 한해 예전 방식으로 보낸다.
-      let attachmentIds: string[] = [];
-      let attachments: { filename: string; content: string }[] = [];
-      if (files.length) {
-        try {
-          attachmentIds = await uploadAll(token, files, setUploadPct);
-        } catch (e) {
-          const total = files.reduce((sum, f) => sum + f.size, 0);
-          if (!(e instanceof DirectUploadBlocked) || total > LEGACY_LIMIT_BYTES) throw e;
-          attachments = await Promise.all(files.map(async (file) => ({ filename: file.name, content: await toBase64(file) })));
-        } finally {
-          setUploadPct(null);
-        }
-      }
+  async function handleSend() {
+    if (!validate()) return;
+
+    setError("");
+    setLoading(true);
+    try {
+      const token = await getIdToken(auth.currentUser!);
+      const { attachmentIds, attachments } = await uploadFiles(token);
 
       const res = await fetch("/api/send", {
         method: "POST",
@@ -288,7 +340,7 @@ export default function ComposeModal({ onClose, draft, init, mailEmail }: Props)
       <div className="relative w-full max-w-2xl bg-white rounded-t-2xl lg:rounded-2xl shadow-xl flex flex-col h-[90dvh] lg:h-[620px]">
         {/* 헤더 */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-200">
-          <span className="text-sm font-medium text-zinc-900">새 메일</span>
+          <span className="text-sm font-medium text-zinc-900">{scheduled ? "예약 메일 수정" : "새 메일"}</span>
           <button onClick={onClose} className="text-zinc-400 hover:text-zinc-600 text-lg leading-none">✕</button>
         </div>
 
@@ -355,8 +407,14 @@ export default function ComposeModal({ onClose, draft, init, mailEmail }: Props)
               />
             </label>
           </div>
-          {(fetchingAttachments || files.length > 0 || missingAttachmentNames.length > 0) && (
+          {(fetchingAttachments || files.length > 0 || heldFiles.length > 0 || missingAttachmentNames.length > 0) && (
             <div className="flex flex-wrap gap-1 mt-1">
+              {heldFiles.map((f) => (
+                <span key={f.id} className="flex items-center gap-1 text-xs text-zinc-900 bg-zinc-100 rounded px-2 py-0.5" title={formatSize(f.size)}>
+                  {f.name}
+                  <button onClick={() => setHeldFiles((prev) => prev.filter((x) => x.id !== f.id))} className="text-zinc-400 hover:text-zinc-600">✕</button>
+                </span>
+              ))}
               {fetchingAttachments && (
                 <span className="text-xs text-zinc-400 px-2 py-0.5">첨부파일 가져오는 중...</span>
               )}
@@ -379,6 +437,31 @@ export default function ComposeModal({ onClose, draft, init, mailEmail }: Props)
           )}
         </div>
 
+        {/* 예약 시각 */}
+        {showSchedule && (
+          <div className="px-4 py-2 border-t border-zinc-100 flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-zinc-900">예약 시각</span>
+            <input
+              type="datetime-local"
+              value={sendAt}
+              min={toLocalInput(Date.now())}
+              onChange={(e) => setSendAt(e.target.value)}
+              className="rounded-md border border-zinc-200 px-2 py-1 text-xs text-black outline-none focus:border-zinc-400"
+            />
+            {[["1시간 뒤", () => Date.now() + 60 * 60_000], ["오전 9시", () => nextAt(9)], ["오후 1시", () => nextAt(13)]].map(([label, at]) => (
+              <button
+                key={label as string}
+                type="button"
+                onClick={() => setSendAt(toLocalInput((at as () => number)()))}
+                className="rounded-md border border-zinc-200 px-2 py-1 text-zinc-600 hover:bg-zinc-50"
+              >
+                {label as string}
+              </button>
+            ))}
+            {sendAt && <span className="w-full text-zinc-400">{formatSendAt(new Date(sendAt).getTime())}에 발송됩니다(1분 안팎 차이가 날 수 있습니다).{scheduled?.status === "pending" && ` 저장하기 전에 기존 시각(${formatSendAt(scheduled.sendAt)})이 되면 고치기 전 내용이 발송됩니다.`}</span>}
+          </div>
+        )}
+
         {/* 하단 */}
         <div className="px-4 py-3 border-t border-zinc-200 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -390,19 +473,32 @@ export default function ComposeModal({ onClose, draft, init, mailEmail }: Props)
             )}
           </div>
           <div className="flex items-center gap-2">
+            {!scheduled && (
+              <>
+                <button
+                  onClick={handleSaveDraft}
+                  disabled={saving}
+                  className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-600 hover:bg-zinc-50 disabled:opacity-50"
+                >
+                  {saving ? "저장 중..." : "임시저장"}
+                </button>
+                <button
+                  onClick={() => setShowSchedule((v) => !v)}
+                  disabled={loading}
+                  className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-600 hover:bg-zinc-50 disabled:opacity-50"
+                >
+                  {showSchedule ? "예약 해제" : "예약"}
+                </button>
+              </>
+            )}
             <button
-              onClick={handleSaveDraft}
-              disabled={saving}
-              className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-600 hover:bg-zinc-50 disabled:opacity-50"
-            >
-              {saving ? "저장 중..." : "임시저장"}
-            </button>
-            <button
-              onClick={handleSend}
+              onClick={showSchedule ? handleSchedule : handleSend}
               disabled={loading}
               className="rounded-lg bg-zinc-900 px-5 py-2 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
             >
-              {uploadPct !== null ? `업로드 ${uploadPct}%` : loading ? "발송 중..." : "보내기"}
+              {uploadPct !== null ? `업로드 ${uploadPct}%`
+                : loading ? (showSchedule ? "저장 중..." : "발송 중...")
+                : scheduled ? "예약 저장" : showSchedule ? "예약하기" : "보내기"}
             </button>
           </div>
         </div>
